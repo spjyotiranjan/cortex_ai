@@ -1,0 +1,132 @@
+# Local Development
+
+## Prerequisites
+
+Expected tools:
+
+- Node.js LTS.
+- Python 3.11 or newer.
+- Docker Desktop.
+- Postgres client tools, optional but useful.
+- Redis CLI, optional but useful.
+
+Phase 1 expects:
+
+- Node.js 22 or newer.
+- npm 11 or newer.
+- Python 3.11 or newer.
+
+## Environment Files
+
+Use local environment files for development only. Do not commit secrets.
+
+Supported files:
+
+```text
+.env.example
+.env
+.env.local
+apps/api/.env.local
+apps/worker/.env.local
+apps/planner/.env.local
+mcp/github/.env.local
+mcp/linkedin/.env.local
+mcp/google/.env.local
+```
+
+The npm dev/start scripts load root `.env`, root `.env.local`, and the current service's `.env.local`. Shell environment variables take precedence over file values.
+
+Use `.env.example` as the template for shared local defaults. Use per-service `.env.local` files for overrides such as custom ports.
+
+## First Local Milestone
+
+The first milestone should run without real platform credentials.
+
+Target command:
+
+```text
+Start the mock CORTEX AI flagship workflow and simulate a LinkedIn rate-limit failure.
+```
+
+Expected outcome:
+
+- API creates a run.
+- Planner returns a static valid graph.
+- GitHub mock returns commit data.
+- Summary step produces a professional milestone summary.
+- Google mock upserts one milestone row.
+- LinkedIn mock fails once or more with a retryable error.
+- Worker schedules retry.
+- UI shows partial completion and retry state.
+
+## Dev Commands
+
+```bash
+npm install
+python -m pip install -r apps/planner/requirements.txt
+docker compose -f infra/docker-compose.yml up -d postgres redis
+npm run build
+npm run typecheck
+npm run lint
+npm run test
+```
+
+Start all services in one terminal:
+
+```bash
+npm run dev
+```
+
+Then verify health checks from another terminal:
+
+```bash
+npm run health
+```
+
+## Local Ports
+
+Proposed defaults:
+
+```text
+3000  apps/web
+4000  apps/api
+4100  apps/worker
+5000  apps/planner
+5101  mcp/github
+5102  mcp/linkedin
+5103  mcp/google
+5432  postgres
+6379  redis
+```
+
+## Phase 1 Health Endpoints
+
+```text
+http://localhost:3000/api/health  apps/web
+http://localhost:4000/health      apps/api
+http://localhost:4100/health      apps/worker
+http://localhost:5000/health      apps/planner
+http://localhost:5101/health      mcp/github
+http://localhost:5102/health      mcp/linkedin
+http://localhost:5103/health      mcp/google
+```
+
+## Development Safety
+
+- Start in mock mode.
+- Keep real publishing disabled by default.
+- Gate LinkedIn publish behind explicit user approval.
+- Keep all idempotency and Saga behavior active in mock mode.
+- Do not let UI-only simulation replace server-side failure simulation.
+
+## Useful Debug Views
+
+Build or expose:
+
+- Current Saga run.
+- Saga step attempts.
+- BullMQ queue state.
+- Dead-lettered steps.
+- Outbox events.
+- Platform artifacts.
+- Idempotency key records.

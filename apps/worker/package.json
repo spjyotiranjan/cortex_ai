@@ -1,0 +1,16 @@
+{
+  "name": "@cortex/worker",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "node ../../scripts/run-with-env.mjs --port-env WORKER_PORT --default-port 4100 -- tsx watch src/main.ts",
+    "start": "node ../../scripts/run-with-env.mjs --port-env WORKER_PORT --default-port 4100 -- node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "npm run typecheck"
+  },
+  "dependencies": {
+    "@cortex/shared": "0.1.0",
+    "fastify": "^5.9.0"
+  }
+}

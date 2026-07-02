@@ -1,0 +1,37 @@
+{
+  "name": "cortex-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CORTEX AI monorepo scaffold for reliable omnichannel workflow orchestration.",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=11.0.0"
+  },
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/worker",
+    "apps/web",
+    "mcp/github",
+    "mcp/linkedin",
+    "mcp/google"
+  ],
+  "scripts": {
+    "predev": "npm run build --workspace @cortex/shared",
+    "dev": "concurrently -n api,worker,web,mcp-github,mcp-linkedin,mcp-google,planner -c cyan,green,magenta,blue,yellow,red,white \"npm run dev --workspace @cortex/api\" \"npm run dev --workspace @cortex/worker\" \"npm run dev --workspace @cortex/web\" \"npm run dev --workspace @cortex/mcp-github\" \"npm run dev --workspace @cortex/mcp-linkedin\" \"npm run dev --workspace @cortex/mcp-google\" \"node scripts/run-with-env.mjs --env-dir apps/planner --port-env PLANNER_PORT --default-port 5000 -- python -m uvicorn main:app --app-dir apps/planner --host 0.0.0.0 --port {PORT} --reload\"",
+    "prebuild": "npm run build --workspace @cortex/shared",
+    "build": "npm run build --workspaces --if-present",
+    "pretypecheck": "npm run build --workspace @cortex/shared",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "health": "node scripts/check-health.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

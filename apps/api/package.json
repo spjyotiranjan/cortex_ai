@@ -1,0 +1,20 @@
+{
+  "name": "@cortex/api",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "node ../../scripts/run-with-env.mjs --port-env API_PORT --default-port 4000 -- tsx watch src/main.ts",
+    "start": "node ../../scripts/run-with-env.mjs --port-env API_PORT --default-port 4000 -- node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "npm run typecheck"
+  },
+  "dependencies": {
+    "@cortex/shared": "0.1.0",
+    "@nestjs/common": "^11.1.27",
+    "@nestjs/core": "^11.1.27",
+    "@nestjs/platform-fastify": "^11.1.27",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1"
+  }
+}

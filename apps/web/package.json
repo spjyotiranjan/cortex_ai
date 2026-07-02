@@ -1,0 +1,22 @@
+{
+  "name": "@cortex/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "next build",
+    "dev": "node ../../scripts/run-with-env.mjs --port-env WEB_PORT --default-port 3000 -- next dev -p {PORT}",
+    "start": "node ../../scripts/run-with-env.mjs --port-env WEB_PORT --default-port 3000 -- next start -p {PORT}",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "npm run typecheck"
+  },
+  "dependencies": {
+    "@cortex/shared": "0.1.0",
+    "next": "^16.2.10",
+    "react": "^19.2.1",
+    "react-dom": "^19.2.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3"
+  }
+}

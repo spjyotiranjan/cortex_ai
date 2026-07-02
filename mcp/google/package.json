@@ -1,0 +1,16 @@
+{
+  "name": "@cortex/mcp-google",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "node ../../scripts/run-with-env.mjs --port-env MCP_GOOGLE_PORT --default-port 5103 -- tsx watch src/main.ts",
+    "start": "node ../../scripts/run-with-env.mjs --port-env MCP_GOOGLE_PORT --default-port 5103 -- node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "npm run typecheck"
+  },
+  "dependencies": {
+    "@cortex/shared": "0.1.0",
+    "fastify": "^5.9.0"
+  }
+}

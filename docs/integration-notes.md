@@ -1,0 +1,107 @@
+# Integration Notes
+
+## Strategy
+
+Integrations should be built in this order:
+
+1. Mock adapters.
+2. Real GitHub read integration.
+3. Real Google Sheets upsert integration.
+4. LinkedIn draft mode.
+5. LinkedIn publish mode with explicit approval.
+
+This order keeps the reliability layer testable before OAuth and platform approval complexity enters the project.
+
+## GitHub
+
+Initial capabilities:
+
+- Fetch repository metadata.
+- Fetch recent commits.
+- Build repository and commit URLs.
+- Expose rate-limit details when available.
+
+Inputs:
+
+```json
+{
+  "repoOwner": "example",
+  "repoName": "cortex-ai",
+  "branch": "main",
+  "since": "2026-07-01T00:00:00.000Z"
+}
+```
+
+Outputs:
+
+```json
+{
+  "repoUrl": "https://github.com/example/cortex-ai",
+  "commits": [],
+  "summaryHints": []
+}
+```
+
+## Google Sheets
+
+Initial capability:
+
+- Upsert a milestone row by stable `workflow_id`.
+
+Important behavior:
+
+- Do not use append blindly on retry.
+- Search for existing `workflow_id` before writing.
+- Store row number or range as a platform artifact.
+
+Suggested columns:
+
+```text
+workflow_id
+date
+project_name
+milestone
+repo_url
+github_summary
+linkedin_status
+created_by
+updated_at
+```
+
+## LinkedIn
+
+Initial capabilities:
+
+- Generate professional post text.
+- Save a draft in mock mode.
+- Simulate publish success.
+- Simulate rate-limit, timeout, and auth errors.
+
+Production behavior:
+
+- Default to draft mode.
+- Require explicit approval before publishing.
+- Store external post ID after successful publish.
+- Reconcile ambiguous publish attempts before retrying.
+
+## OAuth and Secrets
+
+Do not commit real tokens.
+
+Expected secret categories:
+
+- GitHub app or personal access token for development.
+- Google OAuth client credentials.
+- LinkedIn OAuth client credentials.
+- Session/JWT secret for the local app.
+
+## Mock Mode
+
+Mock mode should still use:
+
+- Real Saga state transitions.
+- Real worker queues.
+- Real idempotency records.
+- Real event streaming.
+
+Only platform API calls should be mocked.
