@@ -9,7 +9,8 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 - Phase 1 scaffold is implemented.
 - Phase 2 shared contracts are implemented.
 - Phase 3 Saga persistence is in progress.
-- Mock MCP behavior, BullMQ execution, live event streams, and real platform integrations are later phases.
+- Phase 4 mock MCP behavior is in progress.
+- BullMQ execution, live event streams, and real platform integrations are later phases.
 
 ## Directory Tree
 
@@ -161,7 +162,24 @@ GET http://localhost:5102/health  mcp/linkedin
 GET http://localhost:5103/health  mcp/google
 ```
 
-MCP services are currently health-checkable shells. Mock platform behavior starts in Phase 4.
+Implemented mock operations:
+
+```http
+POST http://localhost:5101/tools/get-recent-commits
+GET  http://localhost:5101/mock/cache
+
+POST http://localhost:5102/tools/draft-post
+POST http://localhost:5102/tools/publish-post
+GET  http://localhost:5102/mock/failures
+POST http://localhost:5102/mock/failures
+POST http://localhost:5102/mock/reset
+
+POST http://localhost:5103/tools/upsert-milestone
+GET  http://localhost:5103/mock/rows
+POST http://localhost:5103/mock/reset
+```
+
+MCP services are mock-only. They do not call real GitHub, LinkedIn, Google, OAuth, or platform SDKs.
 
 ## Planned API Contract Endpoints
 

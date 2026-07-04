@@ -134,6 +134,50 @@ curl -X POST http://localhost:4000/runs/<runId>/mock-execution
 
 `mock-execution` only proves durable Saga transitions. It does not call MCP services, queues, or real platform APIs; those arrive in later phases.
 
+## Phase 4 Mock MCP Smoke Test
+
+After `npm run dev` is running, verify the mock platform boundaries directly.
+
+GitHub recent commits:
+
+```bash
+curl -X POST http://localhost:5101/tools/get-recent-commits \
+  -H "Content-Type: application/json" \
+  -d "{\"repoOwner\":\"example\",\"repoName\":\"cortex-ai\",\"branch\":\"main\",\"runId\":\"run_demo\"}"
+```
+
+LinkedIn draft and publish:
+
+```bash
+curl -X POST http://localhost:5102/tools/draft-post \
+  -H "Content-Type: application/json" \
+  -d "{\"runId\":\"run_demo\",\"summary\":\"Completed the core authentication module for CORTEX AI.\",\"repoUrl\":\"https://github.com/example/cortex-ai\"}"
+
+curl -X POST http://localhost:5102/tools/publish-post \
+  -H "Content-Type: application/json" \
+  -d "{\"runId\":\"run_demo\",\"idempotencyKey\":\"run:run_demo:step:publish_linkedin_post:action:publish_post\",\"postText\":\"Completed the core authentication module for CORTEX AI.\"}"
+```
+
+LinkedIn failure simulation:
+
+```bash
+curl -X POST http://localhost:5102/mock/failures \
+  -H "Content-Type: application/json" \
+  -d "{\"mode\":\"rate_limit\",\"enabled\":true,\"failNextOnly\":true}"
+```
+
+Then call `POST /tools/publish-post` again and expect a retryable `LINKEDIN_RATE_LIMIT` response.
+
+Google Sheets upsert:
+
+```bash
+curl -X POST http://localhost:5103/tools/upsert-milestone \
+  -H "Content-Type: application/json" \
+  -d "{\"workflowId\":\"run_demo\",\"projectName\":\"CORTEX AI\",\"milestone\":\"Core authentication module complete\",\"repoUrl\":\"https://github.com/example/cortex-ai\",\"githubSummary\":\"Authentication work completed.\",\"linkedinStatus\":\"published\"}"
+```
+
+Call the same request twice and expect the second response to return `action: "updated"` with the same row number.
+
 ## Development Safety
 
 - Start in mock mode.

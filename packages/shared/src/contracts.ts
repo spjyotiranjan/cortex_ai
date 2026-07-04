@@ -141,6 +141,108 @@ export const ErrorContractSchema = z.object({
   raw: z.record(JsonValueSchema).default({})
 });
 
+export const GitHubRecentCommitsRequestSchema = z.object({
+  repoOwner: z.string().min(1),
+  repoName: z.string().min(1),
+  branch: z.string().min(1).default("main"),
+  since: z.string().datetime().optional(),
+  runId: z.string().min(1).optional()
+});
+
+export const GitHubCommitSchema = z.object({
+  sha: z.string().min(7),
+  message: z.string().min(1),
+  authorName: z.string().min(1),
+  authoredAt: z.string().datetime(),
+  url: z.string().url()
+});
+
+export const GitHubRecentCommitsResponseSchema = z.object({
+  repoUrl: z.string().url(),
+  branch: z.string().min(1),
+  cacheKey: z.string().min(1),
+  commits: z.array(GitHubCommitSchema).min(1),
+  summaryHints: z.array(z.string().min(1))
+});
+
+export const LinkedInFailureModeSchema = z.enum(["none", "rate_limit", "timeout", "auth_required", "terminal"]);
+
+export const MockFailureConfigSchema = z.object({
+  mode: LinkedInFailureModeSchema,
+  enabled: z.boolean(),
+  failNextOnly: z.boolean().default(false)
+});
+
+export const LinkedInDraftPostRequestSchema = z.object({
+  runId: z.string().min(1),
+  summary: z.string().min(1),
+  repoUrl: z.string().url().optional(),
+  visibility: z.enum(["PUBLIC", "CONNECTIONS"]).default("PUBLIC")
+});
+
+export const LinkedInDraftPostResponseSchema = z.object({
+  draftId: z.string().min(1),
+  runId: z.string().min(1),
+  postText: z.string().min(1),
+  visibility: z.enum(["PUBLIC", "CONNECTIONS"]),
+  status: z.literal("draft"),
+  createdAt: z.string().datetime()
+});
+
+export const LinkedInPublishPostRequestSchema = z.object({
+  runId: z.string().min(1),
+  idempotencyKey: z.string().min(1),
+  draftId: z.string().min(1).optional(),
+  postText: z.string().min(1).optional(),
+  visibility: z.enum(["PUBLIC", "CONNECTIONS"]).default("PUBLIC")
+}).refine((request) => request.draftId || request.postText, {
+  message: "Either draftId or postText is required.",
+  path: ["draftId"]
+});
+
+export const LinkedInPublishPostResponseSchema = z.object({
+  postId: z.string().min(1),
+  runId: z.string().min(1),
+  idempotencyKey: z.string().min(1),
+  postText: z.string().min(1),
+  visibility: z.enum(["PUBLIC", "CONNECTIONS"]),
+  status: z.literal("published"),
+  url: z.string().url(),
+  createdAt: z.string().datetime(),
+  replayed: z.boolean()
+});
+
+export const GoogleUpsertMilestoneRequestSchema = z.object({
+  workflowId: z.string().min(1),
+  date: z.string().min(1).optional(),
+  projectName: z.string().min(1),
+  milestone: z.string().min(1),
+  repoUrl: z.string().url().optional(),
+  githubSummary: z.string().min(1),
+  linkedinStatus: z.string().min(1).default("draft"),
+  createdBy: z.string().min(1).default("cortex_ai")
+});
+
+export const GoogleMilestoneRowSchema = z.object({
+  workflowId: z.string().min(1),
+  date: z.string().min(1),
+  projectName: z.string().min(1),
+  milestone: z.string().min(1),
+  repoUrl: z.string().url().nullable(),
+  githubSummary: z.string().min(1),
+  linkedinStatus: z.string().min(1),
+  createdBy: z.string().min(1),
+  updatedAt: z.string().datetime()
+});
+
+export const GoogleUpsertMilestoneResponseSchema = z.object({
+  workflowId: z.string().min(1),
+  action: z.enum(["inserted", "updated"]),
+  rowNumber: z.number().int().positive(),
+  range: z.string().min(1),
+  row: GoogleMilestoneRowSchema
+});
+
 export type SagaRunStatus = z.infer<typeof SagaRunStatusSchema>;
 export type SagaStepStatus = z.infer<typeof SagaStepStatusSchema>;
 export type Platform = z.infer<typeof PlatformSchema>;
@@ -154,3 +256,15 @@ export type SagaStep = z.infer<typeof SagaStepSchema>;
 export type PlatformArtifact = z.infer<typeof PlatformArtifactSchema>;
 export type StepResult = z.infer<typeof StepResultSchema>;
 export type ErrorContract = z.infer<typeof ErrorContractSchema>;
+export type GitHubRecentCommitsRequest = z.infer<typeof GitHubRecentCommitsRequestSchema>;
+export type GitHubCommit = z.infer<typeof GitHubCommitSchema>;
+export type GitHubRecentCommitsResponse = z.infer<typeof GitHubRecentCommitsResponseSchema>;
+export type LinkedInFailureMode = z.infer<typeof LinkedInFailureModeSchema>;
+export type MockFailureConfig = z.infer<typeof MockFailureConfigSchema>;
+export type LinkedInDraftPostRequest = z.infer<typeof LinkedInDraftPostRequestSchema>;
+export type LinkedInDraftPostResponse = z.infer<typeof LinkedInDraftPostResponseSchema>;
+export type LinkedInPublishPostRequest = z.infer<typeof LinkedInPublishPostRequestSchema>;
+export type LinkedInPublishPostResponse = z.infer<typeof LinkedInPublishPostResponseSchema>;
+export type GoogleUpsertMilestoneRequest = z.infer<typeof GoogleUpsertMilestoneRequestSchema>;
+export type GoogleMilestoneRow = z.infer<typeof GoogleMilestoneRowSchema>;
+export type GoogleUpsertMilestoneResponse = z.infer<typeof GoogleUpsertMilestoneResponseSchema>;

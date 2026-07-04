@@ -42,6 +42,14 @@ Outputs:
 }
 ```
 
+Phase 4 mock endpoint:
+
+```http
+POST http://localhost:5101/tools/get-recent-commits
+```
+
+The mock response includes deterministic commits, a repository URL, summary hints, and a cache key.
+
 ## Google Sheets
 
 Initial capability:
@@ -68,6 +76,14 @@ created_by
 updated_at
 ```
 
+Phase 4 mock endpoint:
+
+```http
+POST http://localhost:5103/tools/upsert-milestone
+```
+
+The mock service stores rows in memory and upserts by `workflowId`. Repeating the same `workflowId` updates the existing row instead of appending a duplicate.
+
 ## LinkedIn
 
 Initial capabilities:
@@ -76,6 +92,18 @@ Initial capabilities:
 - Save a draft in mock mode.
 - Simulate publish success.
 - Simulate rate-limit, timeout, and auth errors.
+
+Phase 4 mock endpoints:
+
+```http
+POST http://localhost:5102/tools/draft-post
+POST http://localhost:5102/tools/publish-post
+POST http://localhost:5102/mock/failures
+GET http://localhost:5102/mock/failures
+POST http://localhost:5102/mock/reset
+```
+
+The mock publish endpoint is idempotent by `idempotencyKey`. Failure simulation supports `rate_limit`, `timeout`, `auth_required`, and `terminal`.
 
 Production behavior:
 

@@ -89,6 +89,7 @@ Deliverables:
 - Mock LinkedIn draft/publish service.
 - Mock Google Sheets upsert service.
 - Failure simulation flags.
+- Local mock inspection/reset endpoints for repeatable manual testing.
 
 Exit criteria:
 

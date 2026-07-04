@@ -4,6 +4,10 @@ import { describe, expect, it } from "vitest";
 import {
   ErrorContractSchema,
   ExecutionPlanSchema,
+  GitHubRecentCommitsRequestSchema,
+  GoogleUpsertMilestoneRequestSchema,
+  LinkedInDraftPostRequestSchema,
+  LinkedInPublishPostRequestSchema,
   PlatformArtifactSchema,
   StepResultSchema
 } from "../src";
@@ -28,5 +32,48 @@ describe("contract schemas", () => {
     expect(ErrorContractSchema.safeParse(fixture("linkedin-retryable-failure.json")).success).toBe(true);
     expect(StepResultSchema.safeParse(fixture("google-upsert-output.json")).success).toBe(true);
     expect(PlatformArtifactSchema.safeParse(fixture("github-commit-artifact.json")).success).toBe(true);
+  });
+
+  it("accepts Phase 4 mock MCP request contracts", () => {
+    expect(
+      GitHubRecentCommitsRequestSchema.safeParse({
+        repoOwner: "example",
+        repoName: "cortex-ai"
+      }).success
+    ).toBe(true);
+
+    expect(
+      LinkedInDraftPostRequestSchema.safeParse({
+        runId: "run_123",
+        summary: "Implemented a durable Saga state layer.",
+        repoUrl: "https://github.com/example/cortex-ai"
+      }).success
+    ).toBe(true);
+
+    expect(
+      GoogleUpsertMilestoneRequestSchema.safeParse({
+        workflowId: "run_123",
+        projectName: "CORTEX AI",
+        milestone: "Authentication module complete",
+        githubSummary: "Core authentication module was completed."
+      }).success
+    ).toBe(true);
+  });
+
+  it("requires LinkedIn publish calls to include a draft id or post text", () => {
+    expect(
+      LinkedInPublishPostRequestSchema.safeParse({
+        runId: "run_123",
+        idempotencyKey: "run:run_123:step:publish_linkedin_post:action:publish_post"
+      }).success
+    ).toBe(false);
+
+    expect(
+      LinkedInPublishPostRequestSchema.safeParse({
+        runId: "run_123",
+        idempotencyKey: "run:run_123:step:publish_linkedin_post:action:publish_post",
+        draftId: "draft_run_123"
+      }).success
+    ).toBe(true);
   });
 });
