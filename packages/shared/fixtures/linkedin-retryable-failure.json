@@ -1,0 +1,9 @@
+{
+  "code": "LINKEDIN_RATE_LIMIT",
+  "failureMode": "retryable",
+  "message": "LinkedIn rate limit reached.",
+  "retryAfterMs": 120000,
+  "raw": {
+    "statusCode": 429
+  }
+}

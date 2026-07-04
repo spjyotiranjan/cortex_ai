@@ -1,8 +1,23 @@
 import "reflect-metadata";
-import { Controller, Get, Module } from "@nestjs/common";
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Inject,
+  Module,
+  NotFoundException,
+  Param,
+  Post
+} from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
-import { DEFAULT_PORTS, SERVICE_NAMES, createHealthResponse } from "@cortex/shared";
+import { DEFAULT_PORTS, SERVICE_NAMES, UserCommandSchema, createHealthResponse } from "@cortex/shared";
+import { createDatabase, type Database } from "./database";
+import { loadFlagshipFallbackPlan } from "./fallback-plan";
+import { SagaRepository } from "./saga-repository";
+
+const DATABASE = "DATABASE";
 
 @Controller()
 class HealthController {
@@ -12,8 +27,55 @@ class HealthController {
   }
 }
 
+@Controller()
+class SagaController {
+  constructor(@Inject(SagaRepository) private readonly sagaRepository: SagaRepository) {}
+
+  @Post("commands")
+  async createCommand(@Body() body: unknown) {
+    const command = UserCommandSchema.safeParse(body);
+    if (!command.success) {
+      throw new BadRequestException(command.error.flatten());
+    }
+
+    const run = await this.sagaRepository.createRun(command.data);
+    const plannedRun = await this.sagaRepository.storePlan(run.id, loadFlagshipFallbackPlan());
+
+    return {
+      runId: plannedRun.id,
+      status: plannedRun.status
+    };
+  }
+
+  @Get("runs/:runId")
+  async getRun(@Param("runId") runId: string) {
+    const run = await this.sagaRepository.getRun(runId);
+    if (!run) {
+      throw new NotFoundException(`Saga run not found: ${runId}`);
+    }
+
+    return run;
+  }
+
+  @Post("runs/:runId/mock-execution")
+  async completeWithMockExecution(@Param("runId") runId: string) {
+    return this.sagaRepository.completeWithMockExecution(runId);
+  }
+}
+
 @Module({
-  controllers: [HealthController]
+  controllers: [HealthController, SagaController],
+  providers: [
+    {
+      provide: DATABASE,
+      useFactory: () => createDatabase()
+    },
+    {
+      provide: SagaRepository,
+      useFactory: (database: Database) => new SagaRepository(database),
+      inject: [DATABASE]
+    }
+  ]
 })
 class AppModule {}
 

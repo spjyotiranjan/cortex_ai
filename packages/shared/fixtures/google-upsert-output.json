@@ -1,0 +1,10 @@
+{
+  "stepId": "upsert_google_sheet_row",
+  "status": "COMPLETED",
+  "output": {
+    "artifactType": "sheet_row",
+    "externalId": "row_42",
+    "url": "https://docs.google.com/spreadsheets/d/example",
+    "workflowId": "run_123"
+  }
+}

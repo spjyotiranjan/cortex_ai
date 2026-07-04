@@ -1,0 +1,75 @@
+{
+  "version": "1.0",
+  "summary": "Launch and sync a completed CORTEX AI milestone.",
+  "steps": [
+    {
+      "id": "fetch_github_context",
+      "platform": "github",
+      "action": "get_recent_commits",
+      "dependsOn": [],
+      "input": {
+        "repoOwner": "example",
+        "repoName": "cortex-ai",
+        "branch": "main"
+      },
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "backoff": "exponential",
+        "baseDelayMs": 30000
+      },
+      "idempotencyKey": "run:run_123:step:fetch_github_context:action:get_recent_commits"
+    },
+    {
+      "id": "generate_summary",
+      "platform": "system",
+      "action": "generate_milestone_summary",
+      "dependsOn": [
+        "fetch_github_context"
+      ],
+      "input": {
+        "tone": "professional"
+      },
+      "retryPolicy": {
+        "maxAttempts": 2,
+        "backoff": "fixed",
+        "baseDelayMs": 10000
+      },
+      "idempotencyKey": "run:run_123:step:generate_summary:action:generate_milestone_summary"
+    },
+    {
+      "id": "publish_linkedin_post",
+      "platform": "linkedin",
+      "action": "publish_post",
+      "dependsOn": [
+        "generate_summary"
+      ],
+      "input": {
+        "mode": "draft"
+      },
+      "retryPolicy": {
+        "maxAttempts": 5,
+        "backoff": "exponential",
+        "baseDelayMs": 30000
+      },
+      "idempotencyKey": "run:run_123:step:publish_linkedin_post:action:publish_post"
+    },
+    {
+      "id": "upsert_google_sheet_row",
+      "platform": "google",
+      "action": "upsert_milestone",
+      "dependsOn": [
+        "generate_summary"
+      ],
+      "input": {
+        "spreadsheetId": "sheet_demo",
+        "workflowId": "run_123"
+      },
+      "retryPolicy": {
+        "maxAttempts": 5,
+        "backoff": "exponential",
+        "baseDelayMs": 30000
+      },
+      "idempotencyKey": "run:run_123:step:upsert_google_sheet_row:action:upsert_milestone"
+    }
+  ]
+}

@@ -47,6 +47,7 @@ Deliverables:
 - Zod schemas for TypeScript services.
 - Matching Pydantic models for planner responses.
 - Event names and status enums.
+- Shared JSON fixtures for cross-language contract tests.
 
 Core models:
 
@@ -74,6 +75,7 @@ Deliverables:
 - Run and step state transitions.
 - Idempotency key persistence.
 - Outbox event table.
+- Phase 3 state-only mock execution path for validating persisted transitions before BullMQ workers exist.
 
 Exit criteria:
 

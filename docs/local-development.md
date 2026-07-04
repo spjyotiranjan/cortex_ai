@@ -65,10 +65,12 @@ Expected outcome:
 npm install
 python -m pip install -r apps/planner/requirements.txt
 docker compose -f infra/docker-compose.yml up -d postgres redis
+npm run db:migrate
 npm run build
 npm run typecheck
 npm run lint
 npm run test
+npm run test:planner
 ```
 
 Start all services in one terminal:
@@ -110,6 +112,27 @@ http://localhost:5101/health      mcp/github
 http://localhost:5102/health      mcp/linkedin
 http://localhost:5103/health      mcp/google
 ```
+
+## Phase 3 Saga State Smoke Test
+
+After Postgres is running and migrations are applied, create and inspect a persisted Saga run:
+
+```bash
+curl -X POST http://localhost:4000/commands \
+  -H "Content-Type: application/json" \
+  -d "{\"userId\":\"user_demo\",\"command\":\"I just finished the core authentication module for CORTEX AI on GitHub. Summarize my progress, post a professional update to LinkedIn, and log the milestone in my tracking sheet.\",\"context\":{\"repoOwner\":\"example\",\"repoName\":\"cortex-ai\",\"branch\":\"main\",\"spreadsheetId\":\"sheet_demo\"}}"
+```
+
+The Phase 3 API stores the deterministic flagship plan synchronously, so the response status is expected to be `READY`.
+
+Use the returned `runId` to read or complete the state-only mock execution:
+
+```bash
+curl http://localhost:4000/runs/<runId>
+curl -X POST http://localhost:4000/runs/<runId>/mock-execution
+```
+
+`mock-execution` only proves durable Saga transitions. It does not call MCP services, queues, or real platform APIs; those arrive in later phases.
 
 ## Development Safety
 

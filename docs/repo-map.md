@@ -1,0 +1,265 @@
+# Repository Map
+
+This document is the fast orientation layer for CORTEX AI. Keep it current when endpoints, ports, scripts, or top-level directories change.
+
+Use this file before deep traversal. It does not replace the architecture docs; it points to the right place quickly.
+
+## Current Phase Snapshot
+
+- Phase 1 scaffold is implemented.
+- Phase 2 shared contracts are implemented.
+- Phase 3 Saga persistence is in progress.
+- Mock MCP behavior, BullMQ execution, live event streams, and real platform integrations are later phases.
+
+## Directory Tree
+
+```text
+.
++-- AGENTS.md
++-- README.md
++-- package.json
++-- package-lock.json
++-- tsconfig.base.json
++-- .env.example
++-- apps/
+|   +-- api/
+|   |   +-- package.json
+|   |   +-- tsconfig.json
+|   |   +-- src/
+|   |   |   +-- database.ts
+|   |   |   +-- fallback-plan.ts
+|   |   |   +-- main.ts
+|   |   |   +-- saga-repository.ts
+|   |   |   +-- saga-state.ts
+|   |   +-- test/
+|   |       +-- saga-state.test.ts
+|   +-- planner/
+|   |   +-- contracts.py
+|   |   +-- main.py
+|   |   +-- requirements.txt
+|   |   +-- tests/
+|   |       +-- test_contracts.py
+|   +-- web/
+|   |   +-- app/
+|   |   |   +-- api/health/route.ts
+|   |   |   +-- globals.css
+|   |   |   +-- layout.tsx
+|   |   |   +-- page.tsx
+|   |   +-- next.config.mjs
+|   |   +-- package.json
+|   |   +-- tsconfig.json
+|   +-- worker/
+|       +-- package.json
+|       +-- tsconfig.json
+|       +-- src/main.ts
++-- docs/
+|   +-- api-contracts.md
+|   +-- architecture.md
+|   +-- decisions.md
+|   +-- implementation-plan.md
+|   +-- integration-notes.md
+|   +-- local-development.md
+|   +-- repo-map.md
+|   +-- saga-and-idempotency.md
+|   +-- testing-strategy.md
++-- infra/
+|   +-- docker-compose.yml
+|   +-- postgres/
+|   |   +-- migrations/
+|   |       +-- 001_saga_state.sql
+|   +-- redis/
++-- mcp/
+|   +-- github/
+|   |   +-- package.json
+|   |   +-- tsconfig.json
+|   |   +-- src/main.ts
+|   +-- google/
+|   |   +-- package.json
+|   |   +-- tsconfig.json
+|   |   +-- src/main.ts
+|   +-- linkedin/
+|       +-- package.json
+|       +-- tsconfig.json
+|       +-- src/main.ts
++-- packages/
+|   +-- shared/
+|       +-- fixtures/
+|       +-- package.json
+|       +-- src/
+|       |   +-- contracts.ts
+|       |   +-- index.ts
+|       +-- test/
+|       |   +-- contracts.test.ts
+|       |   +-- health.test.ts
+|       +-- tsconfig.json
++-- scripts/
+    +-- check-health.mjs
+    +-- env-loader.mjs
+    +-- migrate.mjs
+    +-- run-with-env.mjs
+```
+
+## Service Ports
+
+```text
+3000  apps/web
+4000  apps/api
+4100  apps/worker
+5000  apps/planner
+5101  mcp/github
+5102  mcp/linkedin
+5103  mcp/google
+5432  postgres
+6379  redis
+```
+
+## Implemented Endpoints
+
+### `apps/api` on port `4000`
+
+```http
+GET /health
+POST /commands
+GET /runs/:runId
+POST /runs/:runId/mock-execution
+```
+
+Notes:
+
+- `POST /commands` validates `UserCommand`, creates a Saga run, stores the deterministic flagship fallback plan, and currently returns `READY` after plan persistence.
+- `GET /runs/:runId` returns durable Postgres-backed run state and step state.
+- `POST /runs/:runId/mock-execution` is a Phase 3 state-only smoke endpoint. It does not call Redis, BullMQ, MCP services, or real platform APIs.
+
+### `apps/web` on port `3000`
+
+```http
+GET /
+GET /api/health
+```
+
+### `apps/worker` on port `4100`
+
+```http
+GET /health
+```
+
+The worker is still a health-checkable placeholder. BullMQ execution starts in Phase 5.
+
+### `apps/planner` on port `5000`
+
+```http
+GET /health
+```
+
+The planner currently exposes health and shared Pydantic contracts. A planning endpoint is not implemented yet.
+
+### MCP Services
+
+```http
+GET http://localhost:5101/health  mcp/github
+GET http://localhost:5102/health  mcp/linkedin
+GET http://localhost:5103/health  mcp/google
+```
+
+MCP services are currently health-checkable shells. Mock platform behavior starts in Phase 4.
+
+## Planned API Contract Endpoints
+
+These are documented but not implemented yet:
+
+```http
+GET /runs/:runId/events
+POST /runs/:runId/steps/:stepId/retry
+POST /simulate/failure
+```
+
+Before implementing them, check:
+
+- `docs/api-contracts.md`
+- `docs/saga-and-idempotency.md`
+- `docs/implementation-plan.md`
+
+## Database Tables
+
+Created by `infra/postgres/migrations/001_saga_state.sql`:
+
+```text
+schema_migrations
+saga_runs
+saga_steps
+idempotency_keys
+platform_artifacts
+outbox_events
+audit_logs
+```
+
+Meaning:
+
+- `saga_runs`: one workflow run per user command.
+- `saga_steps`: planned steps for a run.
+- `idempotency_keys`: stable side-effect keys and request hashes.
+- `platform_artifacts`: durable platform outputs such as commit data, post IDs, or sheet rows.
+- `outbox_events`: events to publish later to UI or workers.
+- `audit_logs`: durable transition history for debugging and traceability.
+
+## Root Scripts
+
+```bash
+npm run dev
+npm run build
+npm run typecheck
+npm run lint
+npm run test
+npm run test:planner
+npm run db:migrate
+npm run health
+```
+
+Infra startup:
+
+```bash
+docker compose -f infra/docker-compose.yml up -d postgres redis
+npm run db:migrate
+```
+
+## Important Files By Task
+
+Saga persistence:
+
+- `apps/api/src/saga-repository.ts`
+- `apps/api/src/saga-state.ts`
+- `apps/api/src/database.ts`
+- `infra/postgres/migrations/001_saga_state.sql`
+
+Contracts:
+
+- `packages/shared/src/contracts.ts`
+- `apps/planner/contracts.py`
+- `packages/shared/fixtures/`
+
+Runtime scripts:
+
+- `scripts/env-loader.mjs`
+- `scripts/run-with-env.mjs`
+- `scripts/check-health.mjs`
+- `scripts/migrate.mjs`
+
+Local infra:
+
+- `infra/docker-compose.yml`
+- `.env.example`
+
+## Traversal Guidance For AI Agents
+
+Start with this file, then read only the relevant deeper docs:
+
+- Implementation phase: `docs/implementation-plan.md`
+- Architecture boundaries: `docs/architecture.md`
+- API shape: `docs/api-contracts.md`
+- Saga reliability: `docs/saga-and-idempotency.md`
+- Local commands: `docs/local-development.md`
+- Integration behavior: `docs/integration-notes.md`
+- Test expectations: `docs/testing-strategy.md`
+- Architecture decisions: `docs/decisions.md`
+
+Do not infer implemented endpoints from planned contract docs alone. Confirm against the endpoint list above or the service source files.

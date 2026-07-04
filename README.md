@@ -51,4 +51,4 @@ Start here:
 
 ## Current Status
 
-Phase 1 monorepo scaffold in progress. The repo is being shaped into runnable NestJS, Next.js, TypeScript worker, Python planner, mock MCP service, shared package, and local infrastructure skeletons.
+Phase 1 and Phase 2 are scaffolded: the monorepo runs, health checks exist, and shared TypeScript/Python contracts are in place. Phase 3 is adding durable Postgres-backed Saga state, migrations, repository transitions, idempotency records, audit logs, and outbox events.

@@ -74,6 +74,8 @@ Response:
 }
 ```
 
+Phase 3 note: the current API uses the deterministic flagship fallback plan and stores it synchronously, so `POST /commands` may return `READY` once the run and steps are durable.
+
 ### Get Run
 
 ```http
@@ -91,6 +93,14 @@ Response:
   "steps": []
 }
 ```
+
+### Complete Phase 3 Mock Execution
+
+```http
+POST /runs/:runId/mock-execution
+```
+
+This is a state-only smoke endpoint for Phase 3. It moves persisted steps through `PENDING -> QUEUED -> RUNNING -> COMPLETED` and marks the run `COMPLETED`. It does not call MCP services, BullMQ, or external platform APIs.
 
 ### Subscribe to Run Events
 

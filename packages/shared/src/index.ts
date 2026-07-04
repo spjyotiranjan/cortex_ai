@@ -37,3 +37,5 @@ export function createHealthResponse(service: string): HealthResponse {
     version: VERSION
   };
 }
+
+export * from "./contracts";

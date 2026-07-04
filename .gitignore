@@ -23,6 +23,7 @@ __pycache__/
 # Tooling caches
 .turbo/
 .cache/
+.tmp/
 
 # OS/editor noise
 .DS_Store

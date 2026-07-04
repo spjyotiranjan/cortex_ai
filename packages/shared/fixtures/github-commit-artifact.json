@@ -1,0 +1,19 @@
+{
+  "runId": "run_123",
+  "platform": "github",
+  "artifactType": "recent_commits",
+  "externalId": "example/cortex-ai@main",
+  "url": "https://github.com/example/cortex-ai",
+  "payload": {
+    "repoOwner": "example",
+    "repoName": "cortex-ai",
+    "branch": "main",
+    "commits": [
+      {
+        "sha": "abc123",
+        "message": "Finish core authentication module",
+        "url": "https://github.com/example/cortex-ai/commit/abc123"
+      }
+    ]
+  }
+}

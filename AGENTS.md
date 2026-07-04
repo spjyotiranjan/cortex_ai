@@ -8,6 +8,7 @@ Treat this file as the durable development entrypoint. Before making code change
 
 Before starting any implementation task, read:
 
+- `docs/repo-map.md`
 - `docs/implementation-plan.md`
 - `docs/architecture.md`
 - `docs/api-contracts.md`
@@ -19,6 +20,8 @@ Read additional docs when the task touches their area:
 - `docs/local-development.md` for setup, scripts, ports, and local runtime behavior.
 - `docs/testing-strategy.md` for unit, integration, end-to-end, and UI test expectations.
 - `docs/integration-notes.md` for GitHub, LinkedIn, Google, mock mode, OAuth, and secrets.
+
+Use `docs/repo-map.md` first for the current directory map, service ports, scripts, and implemented endpoints. Do not rely only on planned API contract sections when checking what exists today.
 
 If implementation details are unclear, follow the current phase in `docs/implementation-plan.md`. Default to the earliest incomplete phase rather than jumping ahead.
 
@@ -80,6 +83,7 @@ infra/
   redis/
 
 docs/
+  repo-map.md
   architecture.md
   implementation-plan.md
   api-contracts.md

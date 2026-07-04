@@ -113,3 +113,20 @@ Consequences:
 - `apps/api` should use `@nestjs/platform-fastify`.
 - Phase 1 worker and MCP services should expose only minimal Fastify health endpoints.
 - Future API modules can still use NestJS patterns while keeping the HTTP adapter choice explicit.
+
+## 2026-07-04: Use Raw SQL Migrations and `pg` for Initial Saga Persistence
+
+Decision:
+
+CORTEX AI will start Phase 3 persistence with ordered SQL migration files and the Node `pg` client in the NestJS API.
+
+Reason:
+
+The Saga schema is still small and central to the architecture. Raw SQL keeps table shape, constraints, indexes, and idempotency records explicit before adding any ORM abstraction.
+
+Consequences:
+
+- Migrations live under `infra/postgres/migrations`.
+- `npm run db:migrate` applies pending migrations through `scripts/migrate.mjs`.
+- Repository code owns Saga transitions and emits audit/outbox records with each meaningful state change.
+- A future ORM can be introduced only if it clearly reduces repository complexity without hiding the reliability model.

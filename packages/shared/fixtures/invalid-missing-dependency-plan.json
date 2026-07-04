@@ -1,0 +1,23 @@
+{
+  "version": "1.0",
+  "summary": "Invalid plan with an unknown dependency.",
+  "steps": [
+    {
+      "id": "publish_linkedin_post",
+      "platform": "linkedin",
+      "action": "publish_post",
+      "dependsOn": [
+        "generate_summary"
+      ],
+      "input": {
+        "mode": "draft"
+      },
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "backoff": "exponential",
+        "baseDelayMs": 30000
+      },
+      "idempotencyKey": "run:run_123:step:publish_linkedin_post:action:publish_post"
+    }
+  ]
+}
