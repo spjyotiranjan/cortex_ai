@@ -8,8 +8,8 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 
 - Phase 1 scaffold is implemented.
 - Phase 2 shared contracts are implemented.
-- Phase 3 Saga persistence is in progress.
-- Phase 4 mock MCP behavior is in progress.
+- Phase 3 Saga persistence is implemented.
+- Phase 4 mock MCP behavior is implemented.
 - BullMQ execution, live event streams, and real platform integrations are later phases.
 
 ## Directory Tree
@@ -30,9 +30,12 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   |   +-- database.ts
 |   |   |   +-- fallback-plan.ts
 |   |   |   +-- main.ts
+|   |   |   +-- mock-mcp-workflow-executor.ts
 |   |   |   +-- saga-repository.ts
 |   |   |   +-- saga-state.ts
 |   |   +-- test/
+|   |       +-- mock-mcp-workflow-executor.db.test.ts
+|   |       +-- saga-repository.db.test.ts
 |   |       +-- saga-state.test.ts
 |   +-- planner/
 |   |   +-- contracts.py
@@ -97,6 +100,7 @@ Use this file before deep traversal. It does not replace the architecture docs; 
     +-- check-health.mjs
     +-- env-loader.mjs
     +-- migrate.mjs
+    +-- run-api-db-tests.mjs
     +-- run-with-env.mjs
 ```
 
@@ -123,6 +127,7 @@ GET /health
 POST /commands
 GET /runs/:runId
 POST /runs/:runId/mock-execution
+POST /runs/:runId/mock-mcp-execution
 ```
 
 Notes:
@@ -130,6 +135,7 @@ Notes:
 - `POST /commands` validates `UserCommand`, creates a Saga run, stores the deterministic flagship fallback plan, and currently returns `READY` after plan persistence.
 - `GET /runs/:runId` returns durable Postgres-backed run state and step state.
 - `POST /runs/:runId/mock-execution` is a Phase 3 state-only smoke endpoint. It does not call Redis, BullMQ, MCP services, or real platform APIs.
+- `POST /runs/:runId/mock-mcp-execution` is the Phase 4 mock end-to-end endpoint. It calls the GitHub, LinkedIn, and Google MCP mock services, persists platform artifacts, and updates Saga state. It does not use BullMQ; queued worker execution starts in Phase 5.
 
 ### `apps/web` on port `3000`
 
@@ -228,6 +234,7 @@ npm run build
 npm run typecheck
 npm run lint
 npm run test
+npm run test:db
 npm run test:planner
 npm run db:migrate
 npm run health
@@ -247,7 +254,16 @@ Saga persistence:
 - `apps/api/src/saga-repository.ts`
 - `apps/api/src/saga-state.ts`
 - `apps/api/src/database.ts`
+- `apps/api/test/saga-repository.db.test.ts`
 - `infra/postgres/migrations/001_saga_state.sql`
+
+Mock MCP workflow execution:
+
+- `apps/api/src/mock-mcp-workflow-executor.ts`
+- `apps/api/test/mock-mcp-workflow-executor.db.test.ts`
+- `mcp/github/src/main.ts`
+- `mcp/linkedin/src/main.ts`
+- `mcp/google/src/main.ts`
 
 Contracts:
 
@@ -261,6 +277,7 @@ Runtime scripts:
 - `scripts/run-with-env.mjs`
 - `scripts/check-health.mjs`
 - `scripts/migrate.mjs`
+- `scripts/run-api-db-tests.mjs`
 
 Local infra:
 

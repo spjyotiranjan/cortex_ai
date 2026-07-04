@@ -15,6 +15,7 @@ import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fa
 import { DEFAULT_PORTS, SERVICE_NAMES, UserCommandSchema, createHealthResponse } from "@cortex/shared";
 import { createDatabase, type Database } from "./database";
 import { loadFlagshipFallbackPlan } from "./fallback-plan";
+import { MockMcpExecutionStateError, MockMcpWorkflowExecutor } from "./mock-mcp-workflow-executor";
 import { SagaRepository } from "./saga-repository";
 
 const DATABASE = "DATABASE";
@@ -29,7 +30,10 @@ class HealthController {
 
 @Controller()
 class SagaController {
-  constructor(@Inject(SagaRepository) private readonly sagaRepository: SagaRepository) {}
+  constructor(
+    @Inject(SagaRepository) private readonly sagaRepository: SagaRepository,
+    @Inject(MockMcpWorkflowExecutor) private readonly mockMcpWorkflowExecutor: MockMcpWorkflowExecutor
+  ) {}
 
   @Post("commands")
   async createCommand(@Body() body: unknown) {
@@ -61,6 +65,19 @@ class SagaController {
   async completeWithMockExecution(@Param("runId") runId: string) {
     return this.sagaRepository.completeWithMockExecution(runId);
   }
+
+  @Post("runs/:runId/mock-mcp-execution")
+  async completeWithMockMcpExecution(@Param("runId") runId: string) {
+    try {
+      return await this.mockMcpWorkflowExecutor.execute(runId);
+    } catch (error) {
+      if (error instanceof MockMcpExecutionStateError) {
+        throw new BadRequestException(error.message);
+      }
+
+      throw error;
+    }
+  }
 }
 
 @Module({
@@ -74,6 +91,11 @@ class SagaController {
       provide: SagaRepository,
       useFactory: (database: Database) => new SagaRepository(database),
       inject: [DATABASE]
+    },
+    {
+      provide: MockMcpWorkflowExecutor,
+      useFactory: (sagaRepository: SagaRepository) => new MockMcpWorkflowExecutor(sagaRepository),
+      inject: [SagaRepository]
     }
   ]
 })

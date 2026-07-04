@@ -70,6 +70,7 @@ npm run build
 npm run typecheck
 npm run lint
 npm run test
+npm run test:db
 npm run test:planner
 ```
 
@@ -134,6 +135,14 @@ curl -X POST http://localhost:4000/runs/<runId>/mock-execution
 
 `mock-execution` only proves durable Saga transitions. It does not call MCP services, queues, or real platform APIs; those arrive in later phases.
 
+To verify the Phase 3 database path with assertions, run this after Postgres is up and migrations are applied:
+
+```bash
+npm run test:db
+```
+
+This opt-in test creates isolated Saga runs, verifies persisted steps, idempotency records, outbox/audit events, and platform artifact upsert behavior, then deletes the test runs.
+
 ## Phase 4 Mock MCP Smoke Test
 
 After `npm run dev` is running, verify the mock platform boundaries directly.
@@ -177,6 +186,66 @@ curl -X POST http://localhost:5103/tools/upsert-milestone \
 ```
 
 Call the same request twice and expect the second response to return `action: "updated"` with the same row number.
+
+## Phase 4 End-to-End Mock MCP Execution
+
+After Postgres is running, migrations are applied, and `npm run dev` has started the API and MCP services, create a run with `POST /commands` as shown in the Phase 3 smoke test.
+
+Then execute the real mock MCP path:
+
+```bash
+curl -X POST http://localhost:4000/runs/<runId>/mock-mcp-execution
+```
+
+Expected successful outcome:
+
+- GitHub MCP returns recent commits and the API stores a `recent_commits` platform artifact.
+- The API generates and stores a deterministic `milestone_summary` artifact.
+- LinkedIn MCP creates a draft and mock-publishes a post; the API stores `linkedin_draft` and `linkedin_post` artifacts.
+- Google MCP upserts one milestone row; the API stores a `sheet_row` artifact.
+- The Saga run becomes `COMPLETED`.
+
+To test LinkedIn retry behavior, configure the LinkedIn mock before running `mock-mcp-execution`:
+
+```bash
+curl -X POST http://localhost:5102/mock/failures \
+  -H "Content-Type: application/json" \
+  -d "{\"mode\":\"rate_limit\",\"enabled\":true,\"failNextOnly\":true}"
+```
+
+Then call:
+
+```bash
+curl -X POST http://localhost:4000/runs/<runId>/mock-mcp-execution
+curl -X POST http://localhost:4000/runs/<runId>/mock-mcp-execution
+```
+
+Expected retry outcome:
+
+- First call leaves the LinkedIn step in `RETRY_SCHEDULED` and the run in `PARTIALLY_COMPLETE_RETRYING`.
+- GitHub, summary, and Google remain completed.
+- Second call retries only incomplete work and completes the run.
+- Google still has one durable `sheet_row` artifact for the workflow.
+
+To test LinkedIn auth behavior:
+
+```bash
+curl -X POST http://localhost:5102/mock/failures \
+  -H "Content-Type: application/json" \
+  -d "{\"mode\":\"auth_required\",\"enabled\":true,\"failNextOnly\":false}"
+```
+
+Then call:
+
+```bash
+curl -X POST http://localhost:4000/runs/<runId>/mock-mcp-execution
+```
+
+Expected auth outcome:
+
+- The LinkedIn step becomes `WAITING_FOR_AUTH`.
+- Google still completes.
+- The Saga run becomes `WAITING_FOR_USER`.
 
 ## Development Safety
 

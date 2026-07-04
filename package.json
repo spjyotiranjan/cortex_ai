@@ -25,6 +25,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "test": "npm run test --workspaces --if-present && npm run test:planner",
+    "test:db": "node scripts/run-api-db-tests.mjs",
     "test:planner": "python -m pytest apps/planner/tests",
     "db:migrate": "node scripts/migrate.mjs",
     "health": "node scripts/check-health.mjs"

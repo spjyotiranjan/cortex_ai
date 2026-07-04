@@ -130,3 +130,20 @@ Consequences:
 - `npm run db:migrate` applies pending migrations through `scripts/migrate.mjs`.
 - Repository code owns Saga transitions and emits audit/outbox records with each meaningful state change.
 - A future ORM can be introduced only if it clearly reduces repository complexity without hiding the reliability model.
+
+## 2026-07-04: Use an API-Hosted Mock MCP Workflow Executor Before BullMQ
+
+Decision:
+
+CORTEX AI will expose `POST /runs/:runId/mock-mcp-execution` in the NestJS API as a temporary Mock MCP Workflow Executor. It calls the mock MCP services, persists platform artifacts, and updates Saga state without introducing BullMQ yet.
+
+Reason:
+
+Phase 4 needs to prove the mock end-to-end platform path before Phase 5 adds queues, retry scheduling, and worker recovery. Keeping this executor explicit and behavior-named avoids hiding the difference between mock HTTP execution and future queued worker execution.
+
+Consequences:
+
+- The Phase 3 `mock-execution` endpoint remains state-only.
+- The Phase 4 endpoint calls MCP mock services and persists GitHub, summary, LinkedIn, and Google artifacts.
+- BullMQ workers remain the intended long-term execution owner starting in Phase 5.
+- The temporary executor should be removed or reduced once worker-based execution owns the same path.

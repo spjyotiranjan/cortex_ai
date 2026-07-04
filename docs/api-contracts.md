@@ -102,6 +102,34 @@ POST /runs/:runId/mock-execution
 
 This is a state-only smoke endpoint for Phase 3. It moves persisted steps through `PENDING -> QUEUED -> RUNNING -> COMPLETED` and marks the run `COMPLETED`. It does not call MCP services, BullMQ, or external platform APIs.
 
+### Complete Phase 4 Mock MCP Execution
+
+```http
+POST /runs/:runId/mock-mcp-execution
+```
+
+This endpoint executes the flagship mock workflow against the local MCP mock services and persists artifacts into Postgres. It is a temporary mock workflow executor introduced in Phase 4 before BullMQ worker execution exists.
+
+Successful behavior:
+
+- GitHub step calls `mcp/github` and stores a `recent_commits` artifact.
+- System summary step stores a `milestone_summary` artifact.
+- LinkedIn step calls `mcp/linkedin`, stores `linkedin_draft` and `linkedin_post` artifacts, and completes.
+- Google step calls `mcp/google`, stores one `sheet_row` artifact, and completes.
+- The run becomes `COMPLETED`.
+
+LinkedIn retryable failure behavior:
+
+- LinkedIn step becomes `RETRY_SCHEDULED`.
+- Run becomes `PARTIALLY_COMPLETE_RETRYING`.
+- Completed GitHub, summary, and Google steps are not re-run on the next call.
+
+LinkedIn auth failure behavior:
+
+- LinkedIn step becomes `WAITING_FOR_AUTH`.
+- Run becomes `WAITING_FOR_USER`.
+- Google still logs the milestone with `linkedinStatus` set to the auth-required state.
+
 ### Subscribe to Run Events
 
 ```http

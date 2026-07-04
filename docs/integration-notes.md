@@ -50,6 +50,8 @@ POST http://localhost:5101/tools/get-recent-commits
 
 The mock response includes deterministic commits, a repository URL, summary hints, and a cache key.
 
+The Phase 4 mock MCP execution path persists the GitHub response as a `recent_commits` platform artifact keyed by the mock cache key.
+
 ## Google Sheets
 
 Initial capability:
@@ -84,6 +86,8 @@ POST http://localhost:5103/tools/upsert-milestone
 
 The mock service stores rows in memory and upserts by `workflowId`. Repeating the same `workflowId` updates the existing row instead of appending a duplicate.
 
+The Phase 4 mock MCP execution path persists the Google response as a `sheet_row` platform artifact keyed by workflow ID. Re-running an incomplete Saga skips already completed Google work and does not create another artifact row.
+
 ## LinkedIn
 
 Initial capabilities:
@@ -104,6 +108,8 @@ POST http://localhost:5102/mock/reset
 ```
 
 The mock publish endpoint is idempotent by `idempotencyKey`. Failure simulation supports `rate_limit`, `timeout`, `auth_required`, and `terminal`.
+
+The Phase 4 mock MCP execution path stores LinkedIn drafts as `linkedin_draft` artifacts and successful mock publishes as `linkedin_post` artifacts. Retryable failures move the LinkedIn Saga step to `RETRY_SCHEDULED`; auth failures move it to `WAITING_FOR_AUTH`.
 
 Production behavior:
 
