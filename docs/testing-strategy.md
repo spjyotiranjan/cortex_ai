@@ -21,6 +21,7 @@ Cover:
 - Planner fallback output.
 - Failure classification helpers.
 - Idempotency key generation.
+- BullMQ queue selection and derived job IDs.
 - Saga transition guards.
 
 Examples:
@@ -30,6 +31,7 @@ invalid planner JSON is rejected
 retryable LinkedIn error maps to RETRY_SCHEDULED
 Google milestone key is stable across retries
 completed step cannot be re-run without reconciliation
+delayed retry job does not clear RETRY_SCHEDULED before it is due
 ```
 
 ## Integration Tests
@@ -41,6 +43,7 @@ Cover:
 - Worker completes GitHub mock step.
 - Worker handles LinkedIn mock rate limit.
 - Google mock upsert avoids duplicate rows.
+- Dead-letter metadata is persisted after max retry attempts.
 
 Use test Postgres and Redis containers.
 

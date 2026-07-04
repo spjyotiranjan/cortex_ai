@@ -52,6 +52,11 @@ The mock response includes deterministic commits, a repository URL, summary hint
 
 The Phase 4 mock MCP execution path persists the GitHub response as a `recent_commits` platform artifact keyed by the mock cache key.
 
+Phase 5 worker path:
+
+- `github.read` calls the same mock MCP endpoint.
+- The completed GitHub artifact is reused by downstream retries through the persisted step output.
+
 ## Google Sheets
 
 Initial capability:
@@ -88,6 +93,12 @@ The mock service stores rows in memory and upserts by `workflowId`. Repeating th
 
 The Phase 4 mock MCP execution path persists the Google response as a `sheet_row` platform artifact keyed by workflow ID. Re-running an incomplete Saga skips already completed Google work and does not create another artifact row.
 
+Phase 5 worker path:
+
+- `google.sheet` calls the same mock MCP endpoint.
+- Google logging waits until LinkedIn has reached a stable status (`published`, retryable, auth-required, failed, or skipped) so the row does not record a premature `pending` value.
+- Retry jobs do not re-run a completed Google step, so the durable artifact remains single-row per workflow.
+
 ## LinkedIn
 
 Initial capabilities:
@@ -110,6 +121,12 @@ POST http://localhost:5102/mock/reset
 The mock publish endpoint is idempotent by `idempotencyKey`. Failure simulation supports `rate_limit`, `timeout`, `auth_required`, and `terminal`.
 
 The Phase 4 mock MCP execution path stores LinkedIn drafts as `linkedin_draft` artifacts and successful mock publishes as `linkedin_post` artifacts. Retryable failures move the LinkedIn Saga step to `RETRY_SCHEDULED`; auth failures move it to `WAITING_FOR_AUTH`.
+
+Phase 5 worker path:
+
+- `linkedin.publish` calls the same mock MCP endpoints.
+- Retryable failures schedule a BullMQ delayed retry job derived from the step idempotency key.
+- When max attempts are reached, the step moves to `FAILED` with dead-letter metadata in the persisted error payload.
 
 Production behavior:
 

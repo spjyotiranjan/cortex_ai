@@ -26,6 +26,12 @@ User command
   -> UI receives live events
 ```
 
+Phase 5 status:
+
+- `POST /commands` currently stores the deterministic flagship fallback plan and enqueues `saga.control`.
+- The worker processes `saga.control`, `github.read`, `linkedin.publish`, and `google.sheet`.
+- The Phase 4 `mock-mcp-execution` API endpoint remains only as a direct smoke-test path.
+
 ## Main Components
 
 ### NestJS Orchestration API
@@ -40,7 +46,7 @@ Responsibilities:
 - Enqueue platform jobs.
 - Expose status and event streams to the simulator.
 
-The API should not directly call GitHub, LinkedIn, or Google.
+The primary API path should not directly call GitHub, LinkedIn, or Google. During the Phase 4 to Phase 5 transition, the direct `mock-mcp-execution` endpoint remains available for comparison, but queued worker execution is the intended path.
 
 ### Python LangGraph Planner
 
@@ -105,7 +111,7 @@ Redis is only for job coordination and retry scheduling.
 
 ```text
 apps/api       -> Postgres, Redis, apps/planner
-apps/worker    -> Postgres, Redis, MCP servers
+apps/worker    -> Postgres, Redis/BullMQ, MCP servers
 apps/planner   -> LLM provider or deterministic fallback
 apps/web       -> apps/api
 mcp/github     -> GitHub API or mock adapter
@@ -123,3 +129,23 @@ Failures are classified as:
 - `terminal`: repeated failure after max attempts or unrecoverable platform response.
 
 A failed LinkedIn step must not blindly roll back GitHub reads or duplicate Google Sheet rows. The run should become partially complete and continue retrying the failed step when appropriate.
+
+## Phase 5 Queues
+
+BullMQ queues:
+
+```text
+saga.control
+github.read
+linkedin.publish
+google.sheet
+```
+
+Queue responsibilities:
+
+- `saga.control`: start runs, enqueue ready steps, and execute deterministic system steps such as summary generation.
+- `github.read`: execute GitHub read steps and cache artifacts in Postgres.
+- `linkedin.publish`: draft/publish LinkedIn mock posts and map retry/auth failures.
+- `google.sheet`: upsert milestone rows idempotently by workflow ID.
+
+BullMQ job IDs are deterministic hashes derived from run IDs or step idempotency keys. The original idempotency keys remain stored in Postgres; Redis is not the system of record.

@@ -70,11 +70,16 @@ Response:
 ```json
 {
   "runId": "run_123",
-  "status": "PLANNING"
+  "status": "READY",
+  "queued": {
+    "queue": "saga.control",
+    "jobId": "saga-derived-job-id",
+    "runId": "run_123"
+  }
 }
 ```
 
-Phase 3 note: the current API uses the deterministic flagship fallback plan and stores it synchronously, so `POST /commands` may return `READY` once the run and steps are durable.
+Phase 5 note: the current API uses the deterministic flagship fallback plan, stores it synchronously, and enqueues the run into BullMQ through `saga.control`. Workers own the MCP calls in the queued path.
 
 ### Get Run
 
@@ -109,6 +114,8 @@ POST /runs/:runId/mock-mcp-execution
 ```
 
 This endpoint executes the flagship mock workflow against the local MCP mock services and persists artifacts into Postgres. It is a temporary mock workflow executor introduced in Phase 4 before BullMQ worker execution exists.
+
+Phase 5 note: keep this endpoint for direct smoke testing only. The primary execution path is `POST /commands` or `POST /runs/:runId/queue`, followed by the worker processing BullMQ jobs.
 
 Successful behavior:
 
@@ -154,6 +161,24 @@ Example event:
 }
 ```
 
+### Queue Run
+
+```http
+POST /runs/:runId/queue
+```
+
+Enqueues an existing persisted run into the `saga.control` queue.
+
+Response:
+
+```json
+{
+  "queue": "saga.control",
+  "jobId": "saga-derived-job-id",
+  "runId": "run_123"
+}
+```
+
 ### Retry Step
 
 ```http
@@ -166,9 +191,13 @@ Response:
 {
   "runId": "run_123",
   "stepId": "step_linkedin_publish",
-  "status": "QUEUED"
+  "status": "QUEUED",
+  "queue": "linkedin.publish",
+  "jobId": "step-derived-job-id"
 }
 ```
+
+Retry is allowed for steps in `RETRY_SCHEDULED`, `WAITING_FOR_AUTH`, `WAITING_FOR_USER`, or `QUEUED`. The worker transitions the run back to `RUNNING` when it processes the job.
 
 ### Simulate Failure
 

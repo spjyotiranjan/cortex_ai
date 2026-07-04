@@ -54,6 +54,7 @@ I just finished the core authentication module for CORTEX AI on GitHub. Summariz
 - `apps/worker`: BullMQ worker pool in TypeScript.
 - `apps/planner`: Python LangGraph planner service with a deterministic fallback for the flagship workflow.
 - `apps/web`: Next.js simulator/dashboard.
+- `packages/orchestrator`: shared Saga repository, BullMQ queues, and worker execution runtime.
 - `packages/shared`: shared TypeScript schemas, event names, constants, and helpers.
 - `mcp/github`: GitHub MCP-style service, mock first.
 - `mcp/linkedin`: LinkedIn MCP-style service, mock first.
@@ -75,6 +76,7 @@ mcp/
   google/           Google Sheets/Drive MCP server
 
 packages/
+  orchestrator/     Shared Saga repository, queue helpers, worker execution runtime
   shared/           Shared schemas, event names, constants
 
 infra/

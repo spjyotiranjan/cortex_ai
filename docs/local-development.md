@@ -247,6 +247,79 @@ Expected auth outcome:
 - Google still completes.
 - The Saga run becomes `WAITING_FOR_USER`.
 
+## Phase 5 Worker Queue Execution
+
+Phase 5 makes the worker path the primary mock execution path.
+
+Required services:
+
+```bash
+docker compose -f infra/docker-compose.yml up -d postgres redis
+npm run db:migrate
+npm run dev
+```
+
+`npm run dev` starts the API, worker, web app, MCP mock services, and planner. The worker listens to:
+
+```text
+saga.control
+github.read
+linkedin.publish
+google.sheet
+```
+
+Create a run with `POST /commands` as shown in the Phase 3 smoke test. The API stores the fallback plan and enqueues the run into `saga.control`; do not call `mock-mcp-execution` for the Phase 5 path.
+
+Poll the run until it completes:
+
+```bash
+curl http://localhost:4000/runs/<runId>
+```
+
+Expected successful worker outcome:
+
+- `saga.control` moves the run to `RUNNING` and queues ready steps.
+- `github.read` completes `fetch_github_context`.
+- `saga.control` completes `generate_summary`.
+- `linkedin.publish` completes `publish_linkedin_post`.
+- `google.sheet` completes `upsert_google_sheet_row`.
+- The run becomes `COMPLETED`.
+
+To test LinkedIn retry behavior, configure the LinkedIn mock before creating or queueing a run:
+
+```bash
+curl -X POST http://localhost:5102/mock/failures \
+  -H "Content-Type: application/json" \
+  -d "{\"mode\":\"rate_limit\",\"enabled\":true,\"failNextOnly\":true}"
+```
+
+Expected retry outcome:
+
+- LinkedIn moves to `RETRY_SCHEDULED`.
+- The run becomes `PARTIALLY_COMPLETE_RETRYING`.
+- The worker schedules a delayed retry job derived from the step idempotency key.
+- GitHub and Google remain complete and are not duplicated.
+
+To manually queue an existing run:
+
+```bash
+curl -X POST http://localhost:4000/runs/<runId>/queue
+```
+
+To manually retry a waiting or retryable step:
+
+```bash
+curl -X POST http://localhost:4000/runs/<runId>/steps/publish_linkedin_post/retry
+```
+
+The direct Phase 4 endpoint remains available for comparison:
+
+```bash
+curl -X POST http://localhost:4000/runs/<runId>/mock-mcp-execution
+```
+
+Use the Phase 5 queue path when validating worker retries and idempotency.
+
 ## Development Safety
 
 - Start in mock mode.

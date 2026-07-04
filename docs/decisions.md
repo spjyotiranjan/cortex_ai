@@ -147,3 +147,37 @@ Consequences:
 - The Phase 4 endpoint calls MCP mock services and persists GitHub, summary, LinkedIn, and Google artifacts.
 - BullMQ workers remain the intended long-term execution owner starting in Phase 5.
 - The temporary executor should be removed or reduced once worker-based execution owns the same path.
+
+## 2026-07-04: Move Saga Runtime Code into `@cortex/orchestrator`
+
+Decision:
+
+CORTEX AI will keep shared runtime orchestration code in `packages/orchestrator`. The API and worker both use this package for database access, Saga transitions, mock MCP execution helpers, and BullMQ queue helpers.
+
+Reason:
+
+Phase 5 requires the worker to own execution without importing API internals or duplicating the Saga repository. A runtime package keeps API and worker behavior aligned while preserving `packages/shared` as the schema/contract package.
+
+Consequences:
+
+- `packages/shared` remains focused on contracts and constants.
+- `packages/orchestrator` owns Postgres repository code, queue names, queue enqueue helpers, and mock MCP worker execution logic.
+- API source files for the old runtime modules are compatibility re-exports during the transition.
+- Future worker-specific hardening should happen in `packages/orchestrator`, not by adding platform execution logic back into `apps/api`.
+
+## 2026-07-04: Use BullMQ for Phase 5 Mock Workflow Execution
+
+Decision:
+
+Phase 5 uses BullMQ queues named `saga.control`, `github.read`, `linkedin.publish`, and `google.sheet`. `POST /commands` stores the plan and enqueues `saga.control`; the worker processes ready steps and calls the mock MCP services.
+
+Reason:
+
+The reliability model needs retry-safe, restart-safe worker execution before real platform integrations. BullMQ provides local Redis-backed delayed jobs while Postgres remains the durable source of truth.
+
+Consequences:
+
+- BullMQ job IDs are deterministic hashes derived from run IDs or step idempotency keys.
+- Retryable LinkedIn failures persist `RETRY_SCHEDULED` and schedule delayed retry jobs.
+- Max-attempt exhaustion moves the step to `FAILED` with dead-letter metadata in the persisted error payload.
+- Google Sheets mock logging runs after LinkedIn reaches a stable status so the milestone row records meaningful LinkedIn state.

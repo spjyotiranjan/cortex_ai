@@ -1,9 +1,34 @@
 import Fastify from "fastify";
 import { DEFAULT_PORTS, SERVICE_NAMES, createHealthResponse } from "@cortex/shared";
+import {
+  EXECUTION_QUEUE_NAMES,
+  SagaRepository,
+  closeExecutionQueues,
+  createDatabase,
+  createExecutionQueues,
+  createExecutionWorkerPool,
+  redisConnectionFromEnv,
+  type Database,
+  type ExecutionQueues,
+  type ExecutionWorkerPool
+} from "@cortex/orchestrator";
 
 const server = Fastify({ logger: true });
+const database = createDatabase();
+const repository = new SagaRepository(database);
+const connection = redisConnectionFromEnv();
+const queues = createExecutionQueues(connection);
+const workerPool = createExecutionWorkerPool({
+  repository,
+  queues,
+  connection
+});
 
 server.get("/health", async () => createHealthResponse(SERVICE_NAMES.worker));
+
+server.get("/queues", async () => ({
+  queues: Object.values(EXECUTION_QUEUE_NAMES)
+}));
 
 async function start() {
   const port = Number(process.env.WORKER_PORT ?? process.env.PORT ?? DEFAULT_PORTS.worker);
@@ -11,3 +36,18 @@ async function start() {
 }
 
 void start();
+
+process.once("SIGINT", () => {
+  void shutdown(database, queues, workerPool);
+});
+
+process.once("SIGTERM", () => {
+  void shutdown(database, queues, workerPool);
+});
+
+async function shutdown(db: Database, executionQueues: ExecutionQueues, pool: ExecutionWorkerPool) {
+  await server.close();
+  await pool.close();
+  await closeExecutionQueues(executionQueues);
+  await db.close();
+}

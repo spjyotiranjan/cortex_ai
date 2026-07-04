@@ -10,7 +10,8 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 - Phase 2 shared contracts are implemented.
 - Phase 3 Saga persistence is implemented.
 - Phase 4 mock MCP behavior is implemented.
-- BullMQ execution, live event streams, and real platform integrations are later phases.
+- Phase 5 BullMQ worker execution is implemented for the mock MCP workflow path.
+- Live event streams, simulator UI, and real platform integrations are later phases.
 
 ## Directory Tree
 
@@ -86,6 +87,19 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |       +-- tsconfig.json
 |       +-- src/main.ts
 +-- packages/
+|   +-- orchestrator/
+|   |   +-- package.json
+|   |   +-- tsconfig.json
+|   |   +-- src/
+|   |   |   +-- database.ts
+|   |   |   +-- execution-queues.ts
+|   |   |   +-- fallback-plan.ts
+|   |   |   +-- mock-mcp-workflow-executor.ts
+|   |   |   +-- saga-repository.ts
+|   |   |   +-- saga-state.ts
+|   |   |   +-- index.ts
+|   |   +-- test/
+|   |       +-- execution-queues.test.ts
 |   +-- shared/
 |       +-- fixtures/
 |       +-- package.json
@@ -128,14 +142,18 @@ POST /commands
 GET /runs/:runId
 POST /runs/:runId/mock-execution
 POST /runs/:runId/mock-mcp-execution
+POST /runs/:runId/queue
+POST /runs/:runId/steps/:stepId/retry
 ```
 
 Notes:
 
-- `POST /commands` validates `UserCommand`, creates a Saga run, stores the deterministic flagship fallback plan, and currently returns `READY` after plan persistence.
+- `POST /commands` validates `UserCommand`, creates a Saga run, stores the deterministic flagship fallback plan, and enqueues `saga.control` for worker execution.
 - `GET /runs/:runId` returns durable Postgres-backed run state and step state.
 - `POST /runs/:runId/mock-execution` is a Phase 3 state-only smoke endpoint. It does not call Redis, BullMQ, MCP services, or real platform APIs.
-- `POST /runs/:runId/mock-mcp-execution` is the Phase 4 mock end-to-end endpoint. It calls the GitHub, LinkedIn, and Google MCP mock services, persists platform artifacts, and updates Saga state. It does not use BullMQ; queued worker execution starts in Phase 5.
+- `POST /runs/:runId/mock-mcp-execution` is the Phase 4 mock end-to-end endpoint. It calls the GitHub, LinkedIn, and Google MCP mock services directly from the API and remains as a temporary smoke path. The Phase 5 worker queue path is the primary execution path.
+- `POST /runs/:runId/queue` enqueues an existing persisted run into `saga.control`.
+- `POST /runs/:runId/steps/:stepId/retry` manually queues a retryable or waiting step.
 
 ### `apps/web` on port `3000`
 
@@ -148,9 +166,10 @@ GET /api/health
 
 ```http
 GET /health
+GET /queues
 ```
 
-The worker is still a health-checkable placeholder. BullMQ execution starts in Phase 5.
+The worker runs BullMQ processors for `saga.control`, `github.read`, `linkedin.publish`, and `google.sheet`.
 
 ### `apps/planner` on port `5000`
 
@@ -193,7 +212,6 @@ These are documented but not implemented yet:
 
 ```http
 GET /runs/:runId/events
-POST /runs/:runId/steps/:stepId/retry
 POST /simulate/failure
 ```
 
@@ -259,11 +277,15 @@ Saga persistence:
 
 Mock MCP workflow execution:
 
-- `apps/api/src/mock-mcp-workflow-executor.ts`
+- `packages/orchestrator/src/mock-mcp-workflow-executor.ts`
+- `packages/orchestrator/src/execution-queues.ts`
+- `packages/orchestrator/test/execution-queues.test.ts`
 - `apps/api/test/mock-mcp-workflow-executor.db.test.ts`
 - `mcp/github/src/main.ts`
 - `mcp/linkedin/src/main.ts`
 - `mcp/google/src/main.ts`
+
+The API files under `apps/api/src/database.ts`, `apps/api/src/saga-repository.ts`, `apps/api/src/saga-state.ts`, `apps/api/src/fallback-plan.ts`, and `apps/api/src/mock-mcp-workflow-executor.ts` are compatibility re-exports from `@cortex/orchestrator`.
 
 Contracts:
 

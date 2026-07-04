@@ -51,4 +51,4 @@ Start here:
 
 ## Current Status
 
-Phase 1 and Phase 2 are scaffolded: the monorepo runs, health checks exist, and shared TypeScript/Python contracts are in place. Phase 3 is adding durable Postgres-backed Saga state, migrations, repository transitions, idempotency records, audit logs, and outbox events.
+Phases 1 through 5 are implemented for the mock workflow path: the monorepo runs, shared contracts exist, Saga state is durable in Postgres, mock MCP services execute the flagship workflow, and BullMQ workers process queued mock execution with retries. Live event streams, simulator UI, and real platform integrations are later phases.

@@ -9,6 +9,7 @@
   },
   "workspaces": [
     "packages/shared",
+    "packages/orchestrator",
     "apps/api",
     "apps/worker",
     "apps/web",
@@ -17,11 +18,11 @@
     "mcp/google"
   ],
   "scripts": {
-    "predev": "npm run build --workspace @cortex/shared",
+    "predev": "npm run build --workspace @cortex/shared && npm run build --workspace @cortex/orchestrator",
     "dev": "concurrently -n api,worker,web,mcp-github,mcp-linkedin,mcp-google,planner -c cyan,green,magenta,blue,yellow,red,white \"npm run dev --workspace @cortex/api\" \"npm run dev --workspace @cortex/worker\" \"npm run dev --workspace @cortex/web\" \"npm run dev --workspace @cortex/mcp-github\" \"npm run dev --workspace @cortex/mcp-linkedin\" \"npm run dev --workspace @cortex/mcp-google\" \"node scripts/run-with-env.mjs --env-dir apps/planner --port-env PLANNER_PORT --default-port 5000 -- python -m uvicorn main:app --app-dir apps/planner --host 0.0.0.0 --port {PORT} --reload\"",
     "prebuild": "npm run build --workspace @cortex/shared",
     "build": "npm run build --workspaces --if-present",
-    "pretypecheck": "npm run build --workspace @cortex/shared",
+    "pretypecheck": "npm run build --workspace @cortex/shared && npm run build --workspace @cortex/orchestrator",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "test": "npm run test --workspaces --if-present && npm run test:planner",

@@ -13,12 +13,21 @@ import {
 import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import { DEFAULT_PORTS, SERVICE_NAMES, UserCommandSchema, createHealthResponse } from "@cortex/shared";
-import { createDatabase, type Database } from "./database";
-import { loadFlagshipFallbackPlan } from "./fallback-plan";
-import { MockMcpExecutionStateError, MockMcpWorkflowExecutor } from "./mock-mcp-workflow-executor";
-import { SagaRepository } from "./saga-repository";
+import {
+  MockMcpExecutionStateError,
+  MockMcpWorkflowExecutor,
+  SagaRepository,
+  createDatabase,
+  createExecutionQueues,
+  enqueueSagaRun,
+  enqueueStepRetry,
+  loadFlagshipFallbackPlan,
+  type Database,
+  type ExecutionQueues
+} from "@cortex/orchestrator";
 
 const DATABASE = "DATABASE";
+const EXECUTION_QUEUES = "EXECUTION_QUEUES";
 
 @Controller()
 class HealthController {
@@ -32,7 +41,8 @@ class HealthController {
 class SagaController {
   constructor(
     @Inject(SagaRepository) private readonly sagaRepository: SagaRepository,
-    @Inject(MockMcpWorkflowExecutor) private readonly mockMcpWorkflowExecutor: MockMcpWorkflowExecutor
+    @Inject(MockMcpWorkflowExecutor) private readonly mockMcpWorkflowExecutor: MockMcpWorkflowExecutor,
+    @Inject(EXECUTION_QUEUES) private readonly executionQueues: ExecutionQueues
   ) {}
 
   @Post("commands")
@@ -44,10 +54,12 @@ class SagaController {
 
     const run = await this.sagaRepository.createRun(command.data);
     const plannedRun = await this.sagaRepository.storePlan(run.id, loadFlagshipFallbackPlan());
+    const queued = await enqueueSagaRun(this.executionQueues, plannedRun.id);
 
     return {
       runId: plannedRun.id,
-      status: plannedRun.status
+      status: plannedRun.status,
+      queued
     };
   }
 
@@ -78,6 +90,25 @@ class SagaController {
       throw error;
     }
   }
+
+  @Post("runs/:runId/queue")
+  async queueRun(@Param("runId") runId: string) {
+    const run = await this.sagaRepository.getRun(runId);
+    if (!run) {
+      throw new NotFoundException(`Saga run not found: ${runId}`);
+    }
+
+    return enqueueSagaRun(this.executionQueues, runId);
+  }
+
+  @Post("runs/:runId/steps/:stepId/retry")
+  async retryStep(@Param("runId") runId: string, @Param("stepId") stepId: string) {
+    try {
+      return await enqueueStepRetry(this.executionQueues, this.sagaRepository, runId, stepId);
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : String(error));
+    }
+  }
 }
 
 @Module({
@@ -86,6 +117,10 @@ class SagaController {
     {
       provide: DATABASE,
       useFactory: () => createDatabase()
+    },
+    {
+      provide: EXECUTION_QUEUES,
+      useFactory: () => createExecutionQueues()
     },
     {
       provide: SagaRepository,
