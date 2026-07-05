@@ -1,9 +1,11 @@
 import "reflect-metadata";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   BadRequestException,
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Inject,
   MessageEvent,
@@ -12,12 +14,14 @@ import {
   Param,
   Post,
   Query,
+  Req,
   Res,
-  Sse
+  Sse,
+  UnauthorizedException
 } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
-import type { FastifyReply } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import {
   DEFAULT_PORTS,
   FailureSimulationRequestSchema,
@@ -26,6 +30,7 @@ import {
   createHealthResponse
 } from "@cortex/shared";
 import {
+  AuthRepository,
   ConnectionRepository,
   GoogleOAuthClient,
   GoogleOAuthError,
@@ -59,6 +64,34 @@ class HealthController {
   }
 }
 
+@Controller("me")
+class MeController {
+  constructor(
+    @Inject(AuthRepository) private readonly authRepository: AuthRepository,
+    @Inject(ConnectionRepository) private readonly connectionRepository: ConnectionRepository
+  ) {}
+
+  @Get()
+  async getMe(@Req() request: FastifyRequest) {
+    const user = requireAuthenticatedUser(request);
+    const stored = await this.authRepository.getUserById(user.id);
+    if (!stored) {
+      throw new NotFoundException(`User not found: ${user.id}`);
+    }
+
+    return stored;
+  }
+
+  @Get("connections")
+  async listMyConnections(@Req() request: FastifyRequest) {
+    const user = requireAuthenticatedUser(request);
+    return {
+      userId: user.id,
+      connections: await this.connectionRepository.listUserConnections(user.id)
+    };
+  }
+}
+
 @Controller()
 class SagaController {
   constructor(
@@ -68,8 +101,9 @@ class SagaController {
   ) {}
 
   @Post("commands")
-  async createCommand(@Body() body: unknown) {
-    const command = UserCommandSchema.safeParse(body);
+  async createCommand(@Req() request: FastifyRequest, @Body() body: unknown) {
+    const authUser = authenticatedUserFromRequest(request);
+    const command = UserCommandSchema.safeParse(authUser ? bodyWithUserId(body, authUser.id) : body);
     if (!command.success) {
       throw new BadRequestException(command.error.flatten());
     }
@@ -86,17 +120,18 @@ class SagaController {
   }
 
   @Get("runs/:runId")
-  async getRun(@Param("runId") runId: string) {
+  async getRun(@Req() request: FastifyRequest, @Param("runId") runId: string) {
     const run = await this.sagaRepository.getRun(runId);
     if (!run) {
       throw new NotFoundException(`Saga run not found: ${runId}`);
     }
+    assertRunOwner(request, run.userId);
 
     return run;
   }
 
   @Sse("runs/:runId/events")
-  streamRunEvents(@Param("runId") runId: string) {
+  streamRunEvents(@Req() request: FastifyRequest, @Param("runId") runId: string) {
     return new Observable<MessageEvent>((subscriber) => {
       let lastEventId: string | undefined;
       let closed = false;
@@ -114,6 +149,7 @@ class SagaController {
             subscriber.error(new NotFoundException(`Saga run not found: ${runId}`));
             return;
           }
+          assertRunOwner(request, run.userId);
 
           const events = await this.sagaRepository.listRunEvents(runId, {
             afterId: lastEventId,
@@ -147,12 +183,14 @@ class SagaController {
   }
 
   @Post("runs/:runId/mock-execution")
-  async completeWithMockExecution(@Param("runId") runId: string) {
+  async completeWithMockExecution(@Req() request: FastifyRequest, @Param("runId") runId: string) {
+    await this.assertExistingRunOwner(request, runId);
     return this.sagaRepository.completeWithMockExecution(runId);
   }
 
   @Post("runs/:runId/mock-mcp-execution")
-  async completeWithMockMcpExecution(@Param("runId") runId: string) {
+  async completeWithMockMcpExecution(@Req() request: FastifyRequest, @Param("runId") runId: string) {
+    await this.assertExistingRunOwner(request, runId);
     try {
       return await this.mockMcpWorkflowExecutor.execute(runId);
     } catch (error) {
@@ -165,17 +203,19 @@ class SagaController {
   }
 
   @Post("runs/:runId/queue")
-  async queueRun(@Param("runId") runId: string) {
+  async queueRun(@Req() request: FastifyRequest, @Param("runId") runId: string) {
     const run = await this.sagaRepository.getRun(runId);
     if (!run) {
       throw new NotFoundException(`Saga run not found: ${runId}`);
     }
+    assertRunOwner(request, run.userId);
 
     return enqueueSagaRun(this.executionQueues, runId);
   }
 
   @Post("runs/:runId/steps/:stepId/retry")
-  async retryStep(@Param("runId") runId: string, @Param("stepId") stepId: string) {
+  async retryStep(@Req() request: FastifyRequest, @Param("runId") runId: string, @Param("stepId") stepId: string) {
+    await this.assertExistingRunOwner(request, runId);
     try {
       return await enqueueStepRetry(this.executionQueues, this.sagaRepository, runId, stepId);
     } catch (error) {
@@ -184,7 +224,7 @@ class SagaController {
   }
 
   @Post("runs/:runId/steps/:stepId/approve")
-  async approveStep(@Param("runId") runId: string, @Param("stepId") stepId: string) {
+  async approveStep(@Req() request: FastifyRequest, @Param("runId") runId: string, @Param("stepId") stepId: string) {
     if (stepId !== "publish_linkedin_post") {
       throw new BadRequestException(`Step ${stepId} does not support approval.`);
     }
@@ -193,6 +233,7 @@ class SagaController {
     if (!run) {
       throw new NotFoundException(`Saga run not found: ${runId}`);
     }
+    assertRunOwner(request, run.userId);
 
     const step = run.steps.find((candidate) => candidate.id === stepId);
     if (!step) {
@@ -238,11 +279,20 @@ class SagaController {
       ...config
     };
   }
+
+  private async assertExistingRunOwner(request: FastifyRequest, runId: string) {
+    const run = await this.sagaRepository.getRun(runId);
+    if (!run) {
+      throw new NotFoundException(`Saga run not found: ${runId}`);
+    }
+    assertRunOwner(request, run.userId);
+  }
 }
 
 @Controller("connections")
 class ConnectionsController {
   constructor(
+    @Inject(AuthRepository) private readonly authRepository: AuthRepository,
     @Inject(ConnectionRepository) private readonly connectionRepository: ConnectionRepository,
     @Inject(GITHUB_OAUTH_CLIENT) private readonly githubOAuthClient: GitHubOAuthClient,
     @Inject(GOOGLE_OAUTH_CLIENT) private readonly googleOAuthClient: GoogleOAuthClient,
@@ -250,8 +300,8 @@ class ConnectionsController {
   ) {}
 
   @Get()
-  async listConnections(@Query("userId") userId: string, @Query("platform") platform?: string) {
-    const parsedUserId = requiredQuery(userId, "userId");
+  async listConnections(@Req() request: FastifyRequest, @Query("userId") userId: string, @Query("platform") platform?: string) {
+    const parsedUserId = resolveRequestUserId(request, userId);
     const parsedPlatform = parseConnectionPlatform(platform, true);
     return {
       userId: parsedUserId,
@@ -260,11 +310,12 @@ class ConnectionsController {
   }
 
   @Post("github/oauth/start")
-  async startGitHubOAuth(@Body() body: unknown) {
+  async startGitHubOAuth(@Req() request: FastifyRequest, @Body() body: unknown) {
     const input = parseOAuthStartBody(body);
+    const userId = resolveRequestUserId(request, input.userId);
     const redirectAfter = safeRedirectAfter(input.redirectAfter);
     const state = await this.connectionRepository.createOAuthState({
-      userId: input.userId,
+      userId,
       platform: "github",
       redirectAfter
     });
@@ -272,7 +323,7 @@ class ConnectionsController {
     try {
       return {
         platform: "github",
-        userId: input.userId,
+        userId,
         authorizationUrl: this.githubOAuthClient.authorizationUrl(state.state),
         state: state.state,
         expiresAt: state.expiresAt
@@ -287,11 +338,12 @@ class ConnectionsController {
   }
 
   @Post("google/oauth/start")
-  async startGoogleOAuth(@Body() body: unknown) {
+  async startGoogleOAuth(@Req() request: FastifyRequest, @Body() body: unknown) {
     const input = parseOAuthStartBody(body);
+    const userId = resolveRequestUserId(request, input.userId);
     const redirectAfter = safeRedirectAfter(input.redirectAfter);
     const state = await this.connectionRepository.createOAuthState({
-      userId: input.userId,
+      userId,
       platform: "google",
       redirectAfter
     });
@@ -299,7 +351,7 @@ class ConnectionsController {
     try {
       return {
         platform: "google",
-        userId: input.userId,
+        userId,
         authorizationUrl: this.googleOAuthClient.authorizationUrl(state.state),
         state: state.state,
         expiresAt: state.expiresAt
@@ -314,11 +366,12 @@ class ConnectionsController {
   }
 
   @Post("linkedin/oauth/start")
-  async startLinkedInOAuth(@Body() body: unknown) {
+  async startLinkedInOAuth(@Req() request: FastifyRequest, @Body() body: unknown) {
     const input = parseOAuthStartBody(body);
+    const userId = resolveRequestUserId(request, input.userId);
     const redirectAfter = safeRedirectAfter(input.redirectAfter);
     const state = await this.connectionRepository.createOAuthState({
-      userId: input.userId,
+      userId,
       platform: "linkedin",
       redirectAfter
     });
@@ -326,7 +379,7 @@ class ConnectionsController {
     try {
       return {
         platform: "linkedin",
-        userId: input.userId,
+        userId,
         authorizationUrl: this.linkedInOAuthClient.authorizationUrl(state.state),
         state: state.state,
         expiresAt: state.expiresAt
@@ -520,8 +573,8 @@ class ConnectionsController {
   }
 
   @Get(":connectionId/health")
-  async getConnectionHealth(@Param("connectionId") connectionId: string, @Query("userId") userId: string) {
-    const parsedUserId = requiredQuery(userId, "userId");
+  async getConnectionHealth(@Req() request: FastifyRequest, @Param("connectionId") connectionId: string, @Query("userId") userId: string) {
+    const parsedUserId = resolveRequestUserId(request, userId);
     const connection = await this.connectionRepository.getConnection(connectionId, parsedUserId);
     if (!connection) {
       throw new NotFoundException(`Connection not found: ${connectionId}`);
@@ -573,13 +626,14 @@ class ConnectionsController {
   }
 
   @Delete(":connectionId")
-  async revokeConnection(@Param("connectionId") connectionId: string, @Query("userId") userId: string) {
-    const parsedUserId = requiredQuery(userId, "userId");
+  async revokeConnection(@Req() request: FastifyRequest, @Param("connectionId") connectionId: string, @Query("userId") userId: string) {
+    const parsedUserId = resolveRequestUserId(request, userId);
     const revoked = await this.connectionRepository.revokeConnection(connectionId, parsedUserId);
     if (!revoked) {
       throw new NotFoundException(`Connection not found: ${connectionId}`);
     }
 
+    await this.authRepository.disconnectProviderAccount(parsedUserId, revoked.platform, revoked.externalAccountId);
     return revoked;
   }
 }
@@ -611,6 +665,111 @@ function requiredQuery(value: string | undefined, name: string) {
   throw new BadRequestException(`${name} is required.`);
 }
 
+interface AuthenticatedRequestUser {
+  id: string;
+  email: string | null;
+}
+
+function authenticatedUserFromRequest(request: FastifyRequest): AuthenticatedRequestUser | null {
+  const userId = headerValue(request, "x-cortex-user-id");
+  if (!userId) {
+    return null;
+  }
+
+  const email = headerValue(request, "x-cortex-user-email");
+  verifyAuthProxySignature(request, userId, email);
+  return {
+    id: userId,
+    email
+  };
+}
+
+function requireAuthenticatedUser(request: FastifyRequest) {
+  const user = authenticatedUserFromRequest(request);
+  if (!user) {
+    throw new UnauthorizedException("Authenticated session is required.");
+  }
+
+  return user;
+}
+
+function resolveRequestUserId(request: FastifyRequest, explicitUserId?: string) {
+  const user = authenticatedUserFromRequest(request);
+  if (user) {
+    if (explicitUserId && explicitUserId !== user.id) {
+      throw new ForbiddenException("Request user does not match authenticated session user.");
+    }
+
+    return user.id;
+  }
+
+  return requiredQuery(explicitUserId, "userId");
+}
+
+function assertRunOwner(request: FastifyRequest, runUserId: string) {
+  const user = authenticatedUserFromRequest(request);
+  if (user && runUserId !== user.id) {
+    throw new ForbiddenException("Saga run does not belong to the authenticated user.");
+  }
+}
+
+function bodyWithUserId(body: unknown, userId: string) {
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    return {
+      ...(body as Record<string, unknown>),
+      userId
+    };
+  }
+
+  return body;
+}
+
+function verifyAuthProxySignature(request: FastifyRequest, userId: string, email: string | null) {
+  const secret = authProxySecret();
+  if (!secret) {
+    return;
+  }
+
+  const timestamp = headerValue(request, "x-cortex-auth-timestamp");
+  const signature = headerValue(request, "x-cortex-auth-signature");
+  if (!timestamp || !signature) {
+    throw new UnauthorizedException("Authenticated session signature is required.");
+  }
+
+  const timestampMs = Number(timestamp);
+  if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > 5 * 60 * 1000) {
+    throw new UnauthorizedException("Authenticated session signature is expired.");
+  }
+
+  const expected = signAuthProxyRequest(secret, timestamp, userId, email);
+  if (!constantTimeEqual(signature, expected)) {
+    throw new UnauthorizedException("Authenticated session signature is invalid.");
+  }
+}
+
+function signAuthProxyRequest(secret: string, timestamp: string, userId: string, email: string | null) {
+  return createHmac("sha256", secret).update(`${timestamp}.${userId}.${email ?? ""}`).digest("hex");
+}
+
+function constantTimeEqual(left: string, right: string) {
+  const leftBuffer = Buffer.from(left, "hex");
+  const rightBuffer = Buffer.from(right, "hex");
+  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
+}
+
+function authProxySecret() {
+  return process.env.AUTH_PROXY_SECRET ?? process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET ?? "";
+}
+
+function headerValue(request: FastifyRequest, name: string) {
+  const value = request.headers[name];
+  if (Array.isArray(value)) {
+    return value[0] ?? null;
+  }
+
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
 function parseConnectionPlatform(value: string | undefined, optional = false) {
   if (!value && optional) {
     return undefined;
@@ -629,12 +788,8 @@ function parseOAuthStartBody(body: unknown) {
   }
 
   const input = body as { userId?: unknown; redirectAfter?: unknown };
-  if (typeof input.userId !== "string" || input.userId.length === 0) {
-    throw new BadRequestException("userId is required.");
-  }
-
   return {
-    userId: input.userId,
+    userId: typeof input.userId === "string" && input.userId.length > 0 ? input.userId : undefined,
     redirectAfter: typeof input.redirectAfter === "string" ? input.redirectAfter : undefined
   };
 }
@@ -689,7 +844,7 @@ function webBaseUrl() {
 }
 
 @Module({
-  controllers: [HealthController, SagaController, ConnectionsController],
+  controllers: [HealthController, MeController, SagaController, ConnectionsController],
   providers: [
     {
       provide: DATABASE,
@@ -703,6 +858,12 @@ function webBaseUrl() {
       provide: SagaRepository,
       useFactory: (database: Database) => new SagaRepository(database),
       inject: [DATABASE]
+    },
+    {
+      provide: AuthRepository,
+      useFactory: (database: Database, connectionRepository: ConnectionRepository) =>
+        new AuthRepository(database, connectionRepository),
+      inject: [DATABASE, ConnectionRepository]
     },
     {
       provide: ConnectionRepository,

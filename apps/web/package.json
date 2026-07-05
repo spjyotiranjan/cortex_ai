@@ -10,8 +10,10 @@
     "lint": "npm run typecheck"
   },
   "dependencies": {
+    "@cortex/orchestrator": "0.1.0",
     "@cortex/shared": "0.1.0",
     "next": "^16.2.10",
+    "next-auth": "^4.24.14",
     "react": "^19.2.1",
     "react-dom": "^19.2.1"
   },

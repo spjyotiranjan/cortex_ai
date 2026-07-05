@@ -16,6 +16,8 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 - Phase 7.5 GitHub user-owned connection/OAuth foundation is implemented.
 - Phase 8 real Google Sheets integration is implemented behind the Google MCP boundary.
 - Phase 9 LinkedIn OAuth, real adapter mode, and approval-gated publishing are implemented.
+- Phase 10 Auth.js sessions and durable product user identity are implemented.
+- Next roadmap: Phase 11 real runtime cutover and mock retirement, Phase 12 OpenAI-backed planner and chat intent routing, Phase 13 full-plan approval for side-effecting execution, Phase 14 chat-first UI, Phase 15 user knowledge graph plus pgvector memory, Phase 16 general current-platform execution and Q&A, Phase 17 hardening/deployment.
 
 ## Directory Tree
 
@@ -160,6 +162,8 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 
 ```http
 GET /health
+GET /me
+GET /me/connections
 POST /commands
 GET /runs/:runId
 GET /runs/:runId/events
@@ -194,12 +198,12 @@ Notes:
 - `GET /simulate/failure` reads the current LinkedIn mock failure setting through the API boundary.
 - `POST /simulate/failure` updates the LinkedIn mock failure setting through the API boundary.
 - `GET /connections` lists a user's platform connections.
-- `POST /connections/github/oauth/start` starts GitHub OAuth for a user-owned connection.
-- `GET /connections/github/oauth/callback` completes GitHub OAuth and stores an encrypted user token.
-- `POST /connections/google/oauth/start` starts Google OAuth for a user-owned Google Sheets connection.
-- `GET /connections/google/oauth/callback` completes Google OAuth and stores encrypted user tokens.
-- `POST /connections/linkedin/oauth/start` starts LinkedIn OAuth for a user-owned LinkedIn connection.
-- `GET /connections/linkedin/oauth/callback` completes LinkedIn OAuth and stores encrypted user tokens.
+- `POST /connections/github/oauth/start` starts the legacy direct API GitHub OAuth flow.
+- `GET /connections/github/oauth/callback` completes the legacy direct API GitHub OAuth flow and stores an encrypted user token.
+- `POST /connections/google/oauth/start` starts the legacy direct API Google OAuth flow.
+- `GET /connections/google/oauth/callback` completes the legacy direct API Google OAuth flow and stores encrypted user tokens.
+- `POST /connections/linkedin/oauth/start` starts the legacy direct API LinkedIn OAuth flow.
+- `GET /connections/linkedin/oauth/callback` completes the legacy direct API LinkedIn OAuth flow and stores encrypted user tokens.
 - `GET /connections/:connectionId/health` checks a stored GitHub, Google, or LinkedIn connection.
 - `DELETE /connections/:connectionId` revokes a user connection.
 
@@ -208,9 +212,12 @@ Notes:
 ```http
 GET /
 GET /api/health
+GET/POST /api/auth/[...nextauth]
+POST /api/auth/connect/:provider
+GET/POST/DELETE /api/cortex/*
 ```
 
-The Phase 6/9 simulator submits commands to `apps/api`, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, configures LinkedIn mock failures through `POST /simulate/failure`, can manually retry eligible steps, and can approve a blocked LinkedIn publish step.
+The Phase 10 web app uses Auth.js sessions, signs in through Google/GitHub/LinkedIn/email-password, connects providers through a signed `/api/auth/connect/:provider` intent before Auth.js OAuth, and proxies authenticated product API calls through `/api/cortex/*`. Product OAuth provider env vars are loaded by `apps/web`; the direct API OAuth endpoints above are transitional smoke-test surfaces. The simulator workspace submits commands to `apps/api`, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, configures LinkedIn mock failures through `POST /simulate/failure`, can manually retry eligible steps, and can approve a blocked LinkedIn publish step.
 
 ### `apps/worker` on port `4100`
 
@@ -256,13 +263,15 @@ POST http://localhost:5103/mock/reset
 
 The GitHub MCP service supports mock mode by default and real GitHub REST API mode when `GITHUB_INTEGRATION_MODE=real` is configured. The Google MCP service supports mock mode by default and real Google Sheets API mode when `GOOGLE_INTEGRATION_MODE=real` is configured. The LinkedIn MCP service supports mock mode by default and real LinkedIn REST API publish mode when `LINKEDIN_INTEGRATION_MODE=real` is configured. Process-level tokens are local developer smoke-test paths only; production should use user-owned connected accounts.
 
-## Planned API Contract Endpoints
+## Planned Product Direction
 
-The planned Phase 9 endpoints are implemented. Future planned API work begins with hardening, observability, and production deployment controls.
+The Phase 10 Auth.js identity surface is implemented. Future planned API work now begins with runtime mock retirement, chat messages, answer-only knowledge Q&A, generated plan approval, and knowledge graph and memory management before hardening/deployment.
+
+Upcoming product endpoints are tracked in `docs/api-contracts.md` under planned product API direction.
 
 ## Database Tables
 
-Created by `infra/postgres/migrations/001_saga_state.sql` and `infra/postgres/migrations/002_user_connections.sql`:
+Created by `infra/postgres/migrations/001_saga_state.sql`, `infra/postgres/migrations/002_user_connections.sql`, and `infra/postgres/migrations/003_auth_identity.sql`:
 
 ```text
 schema_migrations
@@ -272,6 +281,9 @@ idempotency_keys
 platform_artifacts
 outbox_events
 audit_logs
+app_users
+auth_provider_accounts
+user_password_credentials
 user_connections
 oauth_connection_states
 ```
@@ -284,6 +296,9 @@ Meaning:
 - `platform_artifacts`: durable platform outputs such as commit data, post IDs, or sheet rows.
 - `outbox_events`: events to publish later to UI or workers.
 - `audit_logs`: durable transition history for debugging and traceability.
+- `app_users`: durable product users keyed by unique normalized primary email.
+- `auth_provider_accounts`: Google/GitHub/LinkedIn Auth.js provider accounts linked to app users.
+- `user_password_credentials`: email-password credential hashes for app users.
 - `user_connections`: per-user platform connection metadata and encrypted token material.
 - `oauth_connection_states`: short-lived OAuth CSRF state records.
 
@@ -340,12 +355,24 @@ Simulator UI and event stream:
 User connections and GitHub OAuth:
 
 - `infra/postgres/migrations/002_user_connections.sql`
+- `infra/postgres/migrations/003_auth_identity.sql`
+- `packages/orchestrator/src/auth-repository.ts`
 - `apps/api/src/github-oauth.ts`
 - `packages/orchestrator/src/connection-repository.ts`
 - `apps/api/src/main.ts`
 - `apps/worker/src/main.ts`
 - `mcp/github/src/main.ts`
 - `mcp/github/src/github-client.ts`
+
+Auth.js product identity:
+
+- `apps/web/auth.ts`
+- `apps/web/app/api/auth/[...nextauth]/route.ts`
+- `apps/web/app/api/auth/connect/[provider]/route.ts`
+- `apps/web/app/api/cortex/[...path]/route.ts`
+- `apps/web/app/providers.tsx`
+- `apps/web/types/next-auth.d.ts`
+- `packages/orchestrator/src/auth-repository.ts`
 
 Google Sheets integration:
 

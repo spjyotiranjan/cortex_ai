@@ -44,6 +44,88 @@ system
 
 ## REST API
 
+### Planned Product API Direction
+
+Phase 10 onward changes the product API from simulator-style `userId` input to Auth.js session-derived identity.
+
+Product identity rules:
+
+- Users can sign in with Google, GitHub, LinkedIn, or email-password.
+- The durable user record is keyed by globally unique normalized primary email.
+- The first successful sign-in method sets the user's primary email.
+- Provider sign-in resolves by already-linked provider account first, then by verified primary email match when the provider account is not already linked.
+- A signed-in user can connect a provider account with a different email; that email is stored as provider connection metadata and does not change the user's primary email.
+- The same provider account, identified by platform and stable external account ID, cannot be connected to multiple CORTEX users until it is disconnected from the current user.
+- Product provider connection is distinct from product sign-in. The web app first creates a signed, short-lived connect intent for the current Auth.js session user, then starts the selected provider OAuth flow. The callback consumes that intent and links the provider account to the existing user instead of switching the session to the provider email's user.
+- If the selected provider account is actively connected to another CORTEX user, the connection flow redirects back to the product UI with a connection error message instead of leaving the user on an Auth.js error route.
+- Provider sign-in can also create or refresh that provider's platform connection when the granted OAuth scopes include platform access.
+- Email-password sign-in creates a user session without platform credentials until the user connects platforms separately.
+
+Planned user-scoped endpoints:
+
+```http
+GET /me
+GET /me/connections
+GET /me/runs
+GET /me/memories
+PATCH /me/memories/:memoryId
+DELETE /me/memories/:memoryId
+```
+
+Planned chat and planning endpoints:
+
+```http
+POST /chat/messages
+GET /chat/conversations/:conversationId
+GET /knowledge/search
+GET /knowledge/entities
+GET /knowledge/entities/:entityId
+POST /knowledge/refresh
+GET /plans/:planId
+POST /plans/:planId/approve
+POST /plans/:planId/reject
+POST /plans/:planId/replan
+```
+
+Contract rules:
+
+- User identity comes from the Auth.js session, not from request body `userId`.
+- API ownership checks use the session user's durable user ID derived from unique normalized primary email or an already-linked provider account.
+- The web app calls the API through `/api/cortex/*`; the proxy validates Auth.js session state and forwards signed session-user headers to `apps/api`.
+- Product Google, GitHub, and LinkedIn sign-in/connection uses Auth.js callbacks on `apps/web` at `/api/auth/callback/<provider>`.
+- `apps/api` accepts legacy explicit `userId` only for transitional direct API smoke tests where no signed session header is present.
+- `POST /chat/messages` creates a conversation message and classifies it as `answer`, `plan`, `clarification`, or `unsupported`.
+- Answer intents retrieve from the user's knowledge graph, memories, prior runs, artifacts, and read-only connected-platform snapshots, then return sourced answers without enqueueing side-effecting jobs.
+- Plan intents ask the planner for a structured plan when the message requests action.
+- Generated plans are persisted as versioned plan records.
+- No side-effecting external platform step is enqueued until `POST /plans/:planId/approve` approves the exact plan version.
+- Read-only knowledge refreshes are authenticated, audited, source-labeled, and do not create Saga execution runs unless the user asks for an action workflow.
+- Memory APIs expose automatically extracted memories so users can inspect, edit, disable, or delete them.
+- Knowledge APIs expose user-scoped graph entities, relations, source records, platform snapshots, and semantic search results.
+- Current-platform tool coverage is limited to GitHub, LinkedIn, and Google Sheets until later expansion phases.
+
+Planned `POST /chat/messages` response shape:
+
+```json
+{
+  "conversationId": "conv_123",
+  "messageId": "msg_456",
+  "intent": "answer",
+  "answer": {
+    "text": "Your latest LinkedIn update stored in CORTEX has 1,240 impressions from the last synced snapshot.",
+    "sources": [
+      {
+        "type": "platform_snapshot",
+        "id": "snap_linkedin_123",
+        "platform": "linkedin",
+        "freshness": "2026-07-05T10:30:00.000Z"
+      }
+    ]
+  },
+  "planId": null
+}
+```
+
 ### Create Command
 
 ```http
@@ -79,7 +161,9 @@ Response:
 }
 ```
 
-Phase 5 note: the current API uses the deterministic flagship fallback plan, stores it synchronously, and enqueues the run into BullMQ through `saga.control`. Workers own the MCP calls in the queued path.
+Phase 5-9 note: the current API uses the deterministic flagship fallback plan, stores it synchronously, and enqueues the run into BullMQ through `saga.control`. Workers own the MCP calls in the queued path.
+
+Phase 12+ direction: this endpoint should be replaced or wrapped by chat/planning APIs that call the OpenAI-backed planner and require full-plan approval before side-effecting execution.
 
 ### Get Run
 
@@ -269,6 +353,14 @@ Phase 6 supports LinkedIn mock failures only. The API proxies this request to th
 
 The planner returns an execution plan. The API must validate this response before storing or enqueueing anything.
 
+Phase 12+ planner behavior:
+
+- The planner uses an OpenAI-backed provider adapter first.
+- Planner input includes the authenticated user, conversation context, connected-platform availability, retrieved memory snippets, knowledge graph context, prior run summaries, and the current-platform tool catalog.
+- Planner output must be valid structured JSON that matches shared schemas.
+- The planner may return an unsupported-request response instead of a plan.
+- The API stores a generated plan for user approval before execution.
+
 ```json
 {
   "version": "1.0",
@@ -379,7 +471,7 @@ The `GITHUB_TOKEN` environment path is for local developer smoke tests only. Pro
 
 ## User Connection API
 
-Phase 7.5 adds user-owned platform connections before real integrations are used in production workflows.
+Phase 7.5 added direct API user-owned platform connection endpoints. Phase 10 product sign-in and provider connection now use Auth.js provider callbacks in `apps/web`; the API OAuth start/callback endpoints below remain available for transitional direct API smoke tests.
 
 ### List Connections
 
@@ -423,6 +515,8 @@ Response:
 POST /connections/github/oauth/start
 ```
 
+Legacy direct API flow. The product UI should use Auth.js `signIn("github")` through `apps/web`.
+
 Request:
 
 ```json
@@ -450,7 +544,7 @@ Response:
 GET /connections/github/oauth/callback
 ```
 
-GitHub redirects to this endpoint with `code` and `state`. The API consumes the OAuth state, exchanges the code for an access token, looks up the GitHub user, encrypts the token, stores the connection, and redirects back to the simulator.
+GitHub redirects to this endpoint with `code` and `state` only for the legacy direct API flow. The API consumes the OAuth state, exchanges the code for an access token, looks up the GitHub user, encrypts the token, stores the connection, and redirects back to the simulator.
 
 Successful callbacks redirect to the simulator with generic connection query fields:
 
@@ -463,6 +557,8 @@ Successful callbacks redirect to the simulator with generic connection query fie
 ```http
 POST /connections/google/oauth/start
 ```
+
+Legacy direct API flow. The product UI should use Auth.js `signIn("google")` through `apps/web`.
 
 Request:
 
@@ -491,7 +587,7 @@ Response:
 GET /connections/google/oauth/callback
 ```
 
-Google redirects to this endpoint with `code` and `state`. The API consumes the OAuth state, exchanges the code for access and refresh tokens, looks up the Google user, encrypts token material, stores the connection, and redirects back to the simulator.
+Google redirects to this endpoint with `code` and `state` only for the legacy direct API flow. The API consumes the OAuth state, exchanges the code for access and refresh tokens, looks up the Google user, encrypts token material, stores the connection, and redirects back to the simulator.
 
 Successful callbacks redirect to the simulator with generic connection query fields:
 
@@ -504,6 +600,8 @@ Successful callbacks redirect to the simulator with generic connection query fie
 ```http
 POST /connections/linkedin/oauth/start
 ```
+
+Legacy direct API flow. The product UI should use Auth.js `signIn("linkedin")` through `apps/web`.
 
 Request:
 
@@ -532,7 +630,7 @@ Response:
 GET /connections/linkedin/oauth/callback
 ```
 
-LinkedIn redirects to this endpoint with `code` and `state`. The API consumes the OAuth state, exchanges the code for access token material, looks up the LinkedIn user through OIDC userinfo, encrypts token material, stores the connection, and redirects back to the simulator.
+LinkedIn redirects to this endpoint with `code` and `state` only for the legacy direct API flow. The API consumes the OAuth state, exchanges the code for access token material, looks up the LinkedIn user through OIDC userinfo, encrypts token material, stores the connection, and redirects back to the simulator.
 
 Successful callbacks redirect to the simulator with generic connection query fields:
 

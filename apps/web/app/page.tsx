@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { getProviders, signIn, signOut, useSession } from "next-auth/react";
 import type { LinkedInFailureMode, Platform, SagaRunStatus, SagaStepStatus } from "@cortex/shared";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:4000";
+const API_BASE_URL = "/api/cortex";
 
 const DEFAULT_COMMAND =
   "I just finished the core authentication module for CORTEX AI on GitHub. Summarize my progress, post a professional update to LinkedIn, and log the milestone in my tracking sheet.";
@@ -90,10 +91,6 @@ interface ConnectionsResponse {
   connections: UserConnectionView[];
 }
 
-interface OAuthStartResponse {
-  authorizationUrl: string;
-}
-
 type InspectorSelection =
   | { kind: "run"; label: string; value: unknown }
   | { kind: "step"; label: string; value: unknown }
@@ -110,8 +107,20 @@ const failureModes: LinkedInFailureMode[] = ["none", "rate_limit", "timeout", "a
 
 const retryableStatuses: SagaStepStatus[] = ["RETRY_SCHEDULED", "WAITING_FOR_AUTH", "WAITING_FOR_USER", "QUEUED"];
 
+const oauthProviderOptions: Array<{ id: "github" | "google" | "linkedin"; label: string }> = [
+  { id: "google", label: "Google" },
+  { id: "github", label: "GitHub" },
+  { id: "linkedin", label: "LinkedIn" }
+];
+
 export default function Home() {
-  const [userId, setUserId] = useState("user_simulator");
+  const { data: session, status: sessionStatus } = useSession();
+  const sessionUserId = session?.user?.id ?? "";
+  const [authMode, setAuthMode] = useState<"sign-in" | "sign-up">("sign-in");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authName, setAuthName] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
   const [command, setCommand] = useState(DEFAULT_COMMAND);
   const [context, setContext] = useState(INITIAL_CONTEXT);
   const [runId, setRunId] = useState<string | null>(null);
@@ -131,6 +140,7 @@ export default function Home() {
   const [connectingPlatform, setConnectingPlatform] = useState<"github" | "google" | "linkedin" | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
+  const [configuredProviders, setConfiguredProviders] = useState<Set<string> | null>(null);
 
   const refreshRun = useCallback(async (targetRunId: string) => {
     const nextRun = await requestJson<SagaRunView>(`/runs/${encodeURIComponent(targetRunId)}`);
@@ -138,8 +148,8 @@ export default function Home() {
     setSelection((current) => current ?? { kind: "run", label: nextRun.id, value: nextRun });
   }, []);
 
-  const refreshConnections = useCallback(async (targetUserId: string) => {
-    const response = await requestJson<ConnectionsResponse>(`/connections?userId=${encodeURIComponent(targetUserId)}`);
+  const refreshConnections = useCallback(async () => {
+    const response = await requestJson<ConnectionsResponse>("/connections");
     setConnections(response.connections);
   }, []);
 
@@ -150,11 +160,29 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    void refreshConnections(userId).catch(() => undefined);
-  }, [refreshConnections, userId]);
+    void getProviders()
+      .then((providers) => setConfiguredProviders(new Set(Object.keys(providers ?? {}))))
+      .catch(() => setConfiguredProviders(new Set()));
+  }, []);
+
+  useEffect(() => {
+    if (sessionStatus === "authenticated") {
+      void refreshConnections().catch(() => undefined);
+    }
+  }, [refreshConnections, sessionStatus]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const authError = params.get("error");
+    if (authError) {
+      const message = authErrorMessage(authError);
+      setAuthError(message);
+      setErrorMessage(message);
+      setConnectionNotice(null);
+      replaceOAuthCallbackUrl();
+      return;
+    }
+
     const genericPlatform = params.get("connectionPlatform");
     const genericStatus = params.get("connectionStatus");
     const legacyGithubStatus = params.get("githubConnection");
@@ -171,15 +199,10 @@ export default function Home() {
       return;
     }
 
-    const callbackUserId = params.get("userId") ?? userId;
-    if (callbackUserId !== userId) {
-      setUserId(callbackUserId);
-    }
-
     if (status === "connected") {
       setErrorMessage(null);
       setConnectionNotice(`${connectionLabel(platform)} connected.`);
-      void refreshConnections(callbackUserId);
+      void refreshConnections();
       replaceOAuthCallbackUrl();
       return;
     }
@@ -187,7 +210,7 @@ export default function Home() {
     setErrorMessage(params.get("message") ?? "Connection failed.");
     setConnectionNotice(null);
     replaceOAuthCallbackUrl();
-  }, [refreshConnections, userId]);
+  }, [refreshConnections]);
 
   useEffect(() => {
     if (!runId) {
@@ -237,8 +260,33 @@ export default function Home() {
   const githubConnection = connections.find((connection) => connection.platform === "github" && connection.status === "connected");
   const googleConnection = connections.find((connection) => connection.platform === "google" && connection.status === "connected");
   const linkedInConnection = connections.find((connection) => connection.platform === "linkedin" && connection.status === "connected");
+  const configuredOAuthProviders = oauthProviderOptions.filter((provider) => configuredProviders?.has(provider.id));
+
+  async function submitPasswordAuth() {
+    setAuthError(null);
+    const response = await signIn("credentials", {
+      email: authEmail,
+      password: authPassword,
+      name: authName,
+      mode: authMode,
+      redirect: false
+    });
+
+    if (response?.error) {
+      setAuthError(response.error);
+      return;
+    }
+
+    setAuthPassword("");
+    window.location.assign(response?.url ?? "/");
+  }
 
   async function submitCommand() {
+    if (!sessionUserId) {
+      setErrorMessage("Sign in before starting a run.");
+      return;
+    }
+
     setIsSubmitting(true);
     setErrorMessage(null);
     setConnectionNotice(null);
@@ -249,7 +297,7 @@ export default function Home() {
       const response = await requestJson<CommandResponse>("/commands", {
         method: "POST",
         body: JSON.stringify({
-          userId,
+          userId: sessionUserId,
           command,
           context
         })
@@ -312,29 +360,56 @@ export default function Home() {
     setErrorMessage(null);
     setConnectionNotice(null);
 
+    if (!configuredProviders?.has(platform)) {
+      setErrorMessage(`${connectionLabel(platform)} sign-in is not configured.`);
+      setConnectingPlatform(null);
+      return;
+    }
+
     try {
-      const redirectAfter = new URL(window.location.origin + window.location.pathname);
-      redirectAfter.searchParams.set("userId", userId);
-      const response = await requestJson<OAuthStartResponse>(`/connections/${platform}/oauth/start`, {
-        method: "POST",
-        body: JSON.stringify({
-          userId,
-          redirectAfter: redirectAfter.toString()
-        })
-      });
-      window.location.assign(response.authorizationUrl);
+      await createProviderConnectIntent(platform);
     } catch (error) {
       setErrorMessage(messageForError(error));
       setConnectingPlatform(null);
+      return;
     }
+
+    const response = await signIn(
+      platform,
+      {
+        callbackUrl: window.location.href,
+        redirect: false
+      },
+      authorizationParamsForPlatform(platform)
+    );
+
+    if (response?.error) {
+      setErrorMessage(response.error);
+      setConnectingPlatform(null);
+      return;
+    }
+
+    if (response?.url) {
+      window.location.assign(response.url);
+      return;
+    }
+
+    setConnectingPlatform(null);
   }
 
   async function revokeConnection(connectionId: string) {
     setErrorMessage(null);
-    await requestJson(`/connections/${encodeURIComponent(connectionId)}?userId=${encodeURIComponent(userId)}`, {
-      method: "DELETE"
-    });
-    await refreshConnections(userId);
+    setConnectionNotice(null);
+
+    try {
+      await requestJson(`/connections/${encodeURIComponent(connectionId)}`, {
+        method: "DELETE"
+      });
+      await refreshConnections();
+      setConnectionNotice("Connection revoked.");
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+    }
   }
 
   async function approveStep(stepId: string) {
@@ -354,6 +429,94 @@ export default function Home() {
     }
   }
 
+  if (sessionStatus !== "authenticated") {
+    if (sessionStatus === "loading") {
+      return (
+        <main className="app-shell auth-shell">
+          <section className="auth-panel">
+            <div>
+              <p className="eyebrow">CORTEX AI</p>
+              <h1>Loading session</h1>
+            </div>
+            <p className="muted-copy">Checking your sign-in state.</p>
+          </section>
+        </main>
+      );
+    }
+
+    return (
+      <main className="app-shell auth-shell">
+        <section className="auth-panel">
+          <div>
+            <p className="eyebrow">CORTEX AI</p>
+            <h1>Sign in</h1>
+          </div>
+          {authError ? <div className="error-banner">{authError}</div> : null}
+          {configuredProviders === null || configuredOAuthProviders.length > 0 ? (
+            <div className="social-grid">
+              {(configuredProviders === null ? oauthProviderOptions : configuredOAuthProviders).map((provider) => (
+                <button
+                  className="primary-button"
+                  key={provider.id}
+                  onClick={() => void signIn(provider.id, { callbackUrl: "/" })}
+                  type="button"
+                >
+                  Continue with {provider.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <form
+            className="email-auth-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitPasswordAuth();
+            }}
+          >
+            <div className="segmented-control">
+              <button
+                className={authMode === "sign-in" ? "segment active-segment" : "segment"}
+                onClick={() => setAuthMode("sign-in")}
+                type="button"
+              >
+                Sign in
+              </button>
+              <button
+                className={authMode === "sign-up" ? "segment active-segment" : "segment"}
+                onClick={() => setAuthMode("sign-up")}
+                type="button"
+              >
+                Create account
+              </button>
+            </div>
+            {authMode === "sign-up" ? (
+              <label>
+                Name
+                <input value={authName} onChange={(event) => setAuthName(event.target.value)} />
+              </label>
+            ) : null}
+            <label>
+              Email
+              <input autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} type="email" />
+            </label>
+            <label>
+              Password
+              <input
+                autoComplete={authMode === "sign-in" ? "current-password" : "new-password"}
+                value={authPassword}
+                onChange={(event) => setAuthPassword(event.target.value)}
+                type="password"
+              />
+            </label>
+            <button className="primary-button full-width" type="submit">
+              {authMode === "sign-in" ? "Sign in with email" : "Create email account"}
+            </button>
+          </form>
+        </section>
+      </main>
+    );
+  }
+
   return (
     <main className="app-shell">
       <section className="top-bar">
@@ -362,10 +525,14 @@ export default function Home() {
           <h1>Mock workflow control room</h1>
         </div>
         <div className="run-summary">
+          <span>{session.user?.primaryEmail ?? session.user?.email}</span>
           <span className={`status-pill ${runStatusTone}`}>{run?.status ?? "NO_RUN"}</span>
           <span>{runId ?? "Start a run"}</span>
           <span>Events: {events.length}</span>
           <span>Stream: {eventStreamStatus}</span>
+          <button className="secondary-button" onClick={() => void signOut()} type="button">
+            Sign out
+          </button>
         </div>
       </section>
 
@@ -387,8 +554,8 @@ export default function Home() {
             </button>
           </div>
           <label>
-            User ID
-            <input value={userId} onChange={(event) => setUserId(event.target.value)} />
+            Session user
+            <input readOnly value={sessionUserId} />
           </label>
           <label>
             Workflow command
@@ -475,7 +642,7 @@ export default function Home() {
       <section className="connection-panel">
         <div className="section-heading">
           <h2>Connections</h2>
-          <button className="secondary-button" onClick={() => void refreshConnections(userId)} type="button">
+          <button className="secondary-button" onClick={() => void refreshConnections()} type="button">
             Refresh
           </button>
         </div>
@@ -495,7 +662,13 @@ export default function Home() {
                 Revoke
               </button>
             ) : (
-              <button className="primary-button" disabled={connectingPlatform === "github"} onClick={() => void connectPlatform("github")} type="button">
+              <button
+                className="primary-button"
+                disabled={connectingPlatform === "github" || !configuredProviders?.has("github")}
+                onClick={() => void connectPlatform("github")}
+                title={configuredProviders?.has("github") ? undefined : "GitHub Auth.js provider is not configured in the web app."}
+                type="button"
+              >
                 {connectingPlatform === "github" ? "Opening GitHub..." : "Connect GitHub"}
               </button>
             )}
@@ -517,7 +690,13 @@ export default function Home() {
                 Revoke
               </button>
             ) : (
-              <button className="primary-button" disabled={connectingPlatform === "google"} onClick={() => void connectPlatform("google")} type="button">
+              <button
+                className="primary-button"
+                disabled={connectingPlatform === "google" || !configuredProviders?.has("google")}
+                onClick={() => void connectPlatform("google")}
+                title={configuredProviders?.has("google") ? undefined : "Google Auth.js provider is not configured in the web app."}
+                type="button"
+              >
                 {connectingPlatform === "google" ? "Opening Google..." : "Connect Google"}
               </button>
             )}
@@ -539,7 +718,13 @@ export default function Home() {
                 Revoke
               </button>
             ) : (
-              <button className="primary-button" disabled={connectingPlatform === "linkedin"} onClick={() => void connectPlatform("linkedin")} type="button">
+              <button
+                className="primary-button"
+                disabled={connectingPlatform === "linkedin" || !configuredProviders?.has("linkedin")}
+                onClick={() => void connectPlatform("linkedin")}
+                title={configuredProviders?.has("linkedin") ? undefined : "LinkedIn Auth.js provider is not configured in the web app."}
+                type="button"
+              >
                 {connectingPlatform === "linkedin" ? "Opening LinkedIn..." : "Connect LinkedIn"}
               </button>
             )}
@@ -677,12 +862,14 @@ export default function Home() {
 }
 
 async function requestJson<T>(path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...init.headers
-    }
+    headers
   });
 
   const text = await response.text();
@@ -692,6 +879,23 @@ async function requestJson<T>(path: string, init: RequestInit = {}) {
   }
 
   return payload as T;
+}
+
+async function createProviderConnectIntent(platform: "github" | "google" | "linkedin") {
+  const response = await fetch(`/api/auth/connect/${platform}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      redirectAfter: window.location.href
+    })
+  });
+
+  const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+  if (!response.ok) {
+    throw new Error(payload?.message ?? `Could not start ${connectionLabel(platform)} connection.`);
+  }
 }
 
 function mergeEvent(current: SagaEvent[], event: SagaEvent) {
@@ -775,6 +979,18 @@ function messageForError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+function authErrorMessage(error: string) {
+  if (error === "OAuthSignin") {
+    return "Could not start provider sign-in. Check the OAuth app configuration.";
+  }
+
+  if (error === "OAuthCallback") {
+    return "Provider callback failed. Check the selected OAuth account and permissions.";
+  }
+
+  return error;
+}
+
 function parseConnectionCallbackPlatform(
   genericPlatform: string | null,
   legacyGithubStatus: string | null,
@@ -808,6 +1024,16 @@ function connectionLabel(platform: "github" | "google" | "linkedin") {
   return platform === "google" ? "Google" : "LinkedIn";
 }
 
+function authorizationParamsForPlatform(platform: "github" | "google" | "linkedin") {
+  if (platform === "linkedin") {
+    return {
+      scope: "openid profile email w_member_social"
+    };
+  }
+
+  return undefined;
+}
+
 function needsLinkedInApproval(step: SagaStepView) {
   return step.id === "publish_linkedin_post" && step.error?.code === "LINKEDIN_APPROVAL_REQUIRED";
 }
@@ -822,7 +1048,8 @@ function replaceOAuthCallbackUrl() {
     "linkedinConnection",
     "connectionId",
     "message",
-    "userId"
+    "userId",
+    "error"
   ]) {
     url.searchParams.delete(key);
   }

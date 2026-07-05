@@ -27,6 +27,7 @@ Supported files:
 .env
 .env.local
 apps/api/.env.local
+apps/web/.env.local
 apps/worker/.env.local
 apps/planner/.env.local
 mcp/github/.env.local
@@ -39,6 +40,8 @@ The npm dev/start scripts load root `.env`, root `.env.local`, and the current s
 Use `.env.example` as the template for shared local defaults. Use per-service `.env.local` files for overrides such as custom ports.
 
 ## First Local Milestone
+
+Historical Phase 1-9 milestone:
 
 The first milestone should run without real platform credentials.
 
@@ -58,6 +61,16 @@ Expected outcome:
 - LinkedIn mock fails once or more with a retryable error.
 - Worker schedules retry.
 - UI shows partial completion and retry state.
+
+Phase 10+ local target:
+
+- Local development should behave like production with different environment values.
+- Users sign in through Auth.js sessions instead of typing `userId`.
+- Platform workflows use real connected accounts for GitHub, Google, and LinkedIn.
+- The planner uses OpenAI-backed structured planning.
+- Users approve the full generated plan before execution.
+- Postgres stores conversations, plans, Saga state, artifacts, the user knowledge graph, platform snapshots, and pgvector-backed memory.
+- Runtime mocks and simulator failure toggles are not part of the product path.
 
 ## Dev Commands
 
@@ -402,7 +415,7 @@ To run the full worker path with real GitHub data, set the simulator or `POST /c
 
 ## Phase 7.5 GitHub User Connections
 
-Phase 7.5 lets a user connect their own GitHub account. The simulator uses this user-owned connection for the GitHub read step when the worker executes a Saga for that `userId`.
+Phase 7.5 introduced user-owned GitHub connections. The current product path uses Auth.js in `apps/web` for GitHub sign-in and connection refresh; the older API-owned OAuth start/callback endpoint remains available only for direct API smoke tests.
 
 Create a GitHub OAuth App:
 
@@ -411,7 +424,7 @@ Create a GitHub OAuth App:
 3. Go to OAuth Apps.
 4. Create a new OAuth App.
 5. Set Homepage URL to `http://localhost:3000`.
-6. Set Authorization callback URL to `http://localhost:4000/connections/github/oauth/callback`.
+6. Set Authorization callback URL to `http://localhost:3000/api/auth/callback/github`.
 
 Generate a token encryption key:
 
@@ -419,17 +432,19 @@ Generate a token encryption key:
 node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
 
-Put these values in `apps/api/.env.local`:
+Put these product sign-in values in `apps/web/.env.local`:
 
 ```text
+AUTH_SECRET=<local_auth_secret>
+AUTH_PROXY_SECRET=<shared_web_api_proxy_secret>
+NEXTAUTH_URL=http://localhost:3000
 CONNECTION_TOKEN_ENCRYPTION_KEY=<generated_base64_key>
 GITHUB_OAUTH_CLIENT_ID=<github_oauth_app_client_id>
 GITHUB_OAUTH_CLIENT_SECRET=<github_oauth_app_client_secret>
-GITHUB_OAUTH_CALLBACK_URL=http://localhost:4000/connections/github/oauth/callback
-GITHUB_OAUTH_SCOPES=repo read:user
-WEB_URL=http://localhost:3000
-CONNECTION_ALLOWED_REDIRECT_ORIGINS=http://localhost:3000
+GITHUB_OAUTH_SCOPES=repo read:user user:email
 ```
+
+Put the same `AUTH_PROXY_SECRET` in `apps/api/.env.local`, or put it in root `.env.local`, so the web proxy and API agree on signed session-user headers. Do not put product-path GitHub OAuth client values in `apps/api/.env.local`.
 
 Put the same encryption key in `apps/worker/.env.local`:
 
@@ -450,14 +465,16 @@ Run migrations:
 npm run db:migrate
 ```
 
-Restart `npm run dev`, open `http://localhost:3000`, enter the same `User ID` you want to use for the run, and click `Connect GitHub`.
+Restart `npm run dev`, open `http://localhost:3000`, and sign in with GitHub or sign in with email-password and click `Connect GitHub`.
 
 After GitHub redirects back:
 
 - The simulator shows the connected GitHub username.
-- `POST /commands` for that same `userId` will let the worker resolve the GitHub token.
+- Product `POST /commands` calls use the Auth.js session user and let the worker resolve that user's GitHub token.
 - `mcp/github` receives the user's token on the current request.
 - If `GITHUB_REQUIRE_USER_CONNECTION=true` and no GitHub connection exists, the GitHub step enters `WAITING_FOR_AUTH` and the run becomes `WAITING_FOR_USER`.
+
+For the legacy direct API flow only, configure `apps/api/.env.local` with `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `GITHUB_OAUTH_CALLBACK_URL=http://localhost:4000/connections/github/oauth/callback`, `WEB_URL`, and `CONNECTION_ALLOWED_REDIRECT_ORIGINS`, then call `POST /connections/github/oauth/start` directly.
 
 ## Phase 8 Google Sheets User Connections
 
@@ -470,7 +487,7 @@ Create a Google OAuth client in Google Cloud Console:
 3. Configure the OAuth consent screen for local testing.
 4. Create an OAuth client ID for a web application.
 5. Add authorized JavaScript origin `http://localhost:3000`.
-6. Add authorized redirect URI `http://localhost:4000/connections/google/oauth/callback`.
+6. Add authorized redirect URI `http://localhost:3000/api/auth/callback/google`.
 
 Make sure the target spreadsheet is shared with the connected Google account. Use the spreadsheet ID from the URL:
 
@@ -478,17 +495,21 @@ Make sure the target spreadsheet is shared with the connected Google account. Us
 https://docs.google.com/spreadsheets/d/<spreadsheetId>/edit
 ```
 
-Put these values in `apps/api/.env.local`:
+Put these product sign-in values in `apps/web/.env.local`:
 
 ```text
+AUTH_SECRET=<local_auth_secret>
+AUTH_PROXY_SECRET=<shared_web_api_proxy_secret>
+NEXTAUTH_URL=http://localhost:3000
 CONNECTION_TOKEN_ENCRYPTION_KEY=<same_generated_base64_key_used_by_worker>
 GOOGLE_OAUTH_CLIENT_ID=<google_oauth_client_id>
 GOOGLE_OAUTH_CLIENT_SECRET=<google_oauth_client_secret>
-GOOGLE_OAUTH_CALLBACK_URL=http://localhost:4000/connections/google/oauth/callback
 GOOGLE_OAUTH_SCOPES=openid email profile https://www.googleapis.com/auth/spreadsheets
-WEB_URL=http://localhost:3000
-CONNECTION_ALLOWED_REDIRECT_ORIGINS=http://localhost:3000
+GOOGLE_OAUTH_ACCESS_TYPE=offline
+GOOGLE_OAUTH_PROMPT=consent
 ```
+
+Put the same `AUTH_PROXY_SECRET` in `apps/api/.env.local`, or put it in root `.env.local`, so the web proxy and API agree on signed session-user headers. Do not put product-path Google OAuth client values in `apps/api/.env.local`.
 
 Put these values in `apps/worker/.env.local`:
 
@@ -506,11 +527,11 @@ GOOGLE_INTEGRATION_MODE=real
 GOOGLE_SHEETS_WORKSHEET_NAME=Milestones
 ```
 
-Restart `npm run dev`, open `http://localhost:3000`, enter the same `User ID` you want to use for the run, and click `Connect Google`.
+Restart `npm run dev`, open `http://localhost:3000`, and sign in with Google or sign in with email-password and click `Connect Google`.
 
 Then run the workflow with:
 
-- The same connected `User ID`.
+- The signed-in Auth.js user.
 - A real `Sheet ID`.
 - `worksheetName` omitted unless you need a non-default tab name.
 
@@ -521,6 +542,8 @@ Expected real Google outcome:
 - Re-running or retrying the same `workflowId` updates the existing row instead of appending a duplicate.
 - If `GOOGLE_REQUIRE_USER_CONNECTION=true` and no Google connection exists, the Google step enters `WAITING_FOR_AUTH` and the run becomes `WAITING_FOR_USER`.
 
+For the legacy direct API flow only, configure `apps/api/.env.local` with `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_CALLBACK_URL=http://localhost:4000/connections/google/oauth/callback`, `WEB_URL`, and `CONNECTION_ALLOWED_REDIRECT_ORIGINS`, then call `POST /connections/google/oauth/start` directly.
+
 ## Phase 9 LinkedIn User Connections
 
 Phase 9 lets a user connect LinkedIn, generate a safe draft, and publish only after explicit approval.
@@ -529,20 +552,23 @@ Create a LinkedIn developer app:
 
 1. Open the LinkedIn Developer portal.
 2. Create or select an app for local testing.
-3. Configure OAuth redirect URL `http://localhost:4000/connections/linkedin/oauth/callback`.
-4. Request or enable the products/permissions needed for `openid`, `profile`, and `w_member_social`.
+3. Configure OAuth redirect URL `http://localhost:3000/api/auth/callback/linkedin`.
+4. Request or enable the products/permissions needed for `openid`, `profile`, `email`, and `w_member_social`.
 
-Put these values in `apps/api/.env.local`:
+Put these product sign-in values in `apps/web/.env.local`:
 
 ```text
+AUTH_SECRET=<local_auth_secret>
+AUTH_PROXY_SECRET=<shared_web_api_proxy_secret>
+NEXTAUTH_URL=http://localhost:3000
 CONNECTION_TOKEN_ENCRYPTION_KEY=<same_generated_base64_key_used_by_worker>
 LINKEDIN_OAUTH_CLIENT_ID=<linkedin_client_id>
 LINKEDIN_OAUTH_CLIENT_SECRET=<linkedin_client_secret>
-LINKEDIN_OAUTH_CALLBACK_URL=http://localhost:4000/connections/linkedin/oauth/callback
-LINKEDIN_OAUTH_SCOPES=openid profile w_member_social
-WEB_URL=http://localhost:3000
-CONNECTION_ALLOWED_REDIRECT_ORIGINS=http://localhost:3000
+LINKEDIN_SIGN_IN_OAUTH_SCOPES=openid profile email
+LINKEDIN_OAUTH_SCOPES=openid profile email w_member_social
 ```
+
+Put the same `AUTH_PROXY_SECRET` in `apps/api/.env.local`, or put it in root `.env.local`, so the web proxy and API agree on signed session-user headers. Do not put product-path LinkedIn OAuth client values in `apps/api/.env.local`.
 
 Put these values in `apps/worker/.env.local`:
 
@@ -561,7 +587,7 @@ LINKEDIN_API_BASE_URL=https://api.linkedin.com
 LINKEDIN_API_VERSION=202606
 ```
 
-Restart `npm run dev`, open `http://localhost:3000`, enter the same `User ID` you want to use for the run, and click `Connect LinkedIn`.
+Restart `npm run dev`, open `http://localhost:3000`, and sign in with LinkedIn or sign in with email-password and click `Connect LinkedIn`.
 
 Expected real LinkedIn outcome:
 
@@ -572,15 +598,74 @@ Expected real LinkedIn outcome:
 - The approved retry sends the user's LinkedIn token and author URN to `mcp/linkedin`, which calls `POST /rest/posts`.
 - If `LINKEDIN_REQUIRE_USER_CONNECTION=true` and no LinkedIn connection exists, the LinkedIn step enters `WAITING_FOR_AUTH` and the run becomes `WAITING_FOR_USER`.
 
+For the legacy direct API flow only, configure `apps/api/.env.local` with `LINKEDIN_OAUTH_CLIENT_ID`, `LINKEDIN_OAUTH_CLIENT_SECRET`, `LINKEDIN_OAUTH_CALLBACK_URL=http://localhost:4000/connections/linkedin/oauth/callback`, `WEB_URL`, and `CONNECTION_ALLOWED_REDIRECT_ORIGINS`, then call `POST /connections/linkedin/oauth/start` directly.
+
 For local adapter smoke tests only, `mcp/linkedin/.env.local` can use `LINKEDIN_ACCESS_TOKEN` and `LINKEDIN_AUTHOR_URN` instead of a per-user connection. Production-like runs should use user-owned connections.
 
 ## Development Safety
 
-- Start in mock mode.
-- Keep real publishing disabled by default.
-- Gate LinkedIn publish behind explicit user approval.
-- Keep all idempotency and Saga behavior active in mock mode.
-- Do not let UI-only simulation replace server-side failure simulation.
+- Use real connected accounts for product-path testing after Phase 11.
+- Keep all external side effects gated behind full-plan approval.
+- Allow answer-only chat to use audited read-only retrieval or refresh without creating side-effecting Saga execution.
+- Keep LinkedIn publish gated by explicit approval even after full-plan approval unless the approved plan includes publishing.
+- Do not let UI-only simulation replace server-side Saga, approval, retry, or memory behavior.
+- Use automated test doubles for failure cases instead of product runtime mocks.
+
+## Planned Phase 10+ Environment Categories
+
+Auth.js:
+
+```text
+AUTH_SECRET=<local_auth_secret>
+AUTH_PROXY_SECRET=<optional_shared_web_api_proxy_secret>
+NEXTAUTH_URL=http://localhost:3000
+CONNECTION_TOKEN_ENCRYPTION_KEY=<same_generated_base64_key_used_by_web_api_legacy_and_worker>
+GITHUB_OAUTH_CLIENT_ID=<github_oauth_app_client_id>
+GITHUB_OAUTH_CLIENT_SECRET=<github_oauth_app_client_secret>
+GITHUB_OAUTH_SCOPES=repo read:user user:email
+GOOGLE_OAUTH_CLIENT_ID=<google_oauth_client_id>
+GOOGLE_OAUTH_CLIENT_SECRET=<google_oauth_client_secret>
+GOOGLE_OAUTH_SCOPES=openid email profile https://www.googleapis.com/auth/spreadsheets
+GOOGLE_OAUTH_ACCESS_TYPE=offline
+GOOGLE_OAUTH_PROMPT=consent
+LINKEDIN_OAUTH_CLIENT_ID=<linkedin_client_id>
+LINKEDIN_OAUTH_CLIENT_SECRET=<linkedin_client_secret>
+LINKEDIN_SIGN_IN_OAUTH_SCOPES=openid profile email
+LINKEDIN_OAUTH_SCOPES=openid profile email w_member_social
+```
+
+Use Auth.js callback URLs on the web app:
+
+```text
+http://localhost:3000/api/auth/callback/github
+http://localhost:3000/api/auth/callback/google
+http://localhost:3000/api/auth/callback/linkedin
+```
+
+The existing connection-management OAuth callbacks remain on the API:
+
+```text
+http://localhost:4000/connections/github/oauth/callback
+http://localhost:4000/connections/google/oauth/callback
+http://localhost:4000/connections/linkedin/oauth/callback
+```
+
+OpenAI planner and embeddings:
+
+```text
+OPENAI_API_KEY=<openai_api_key>
+OPENAI_PLANNER_MODEL=<planner_model>
+OPENAI_EMBEDDING_MODEL=<embedding_model>
+```
+
+Memory:
+
+```text
+PGVECTOR_ENABLED=true
+MEMORY_EXTRACTION_ENABLED=true
+```
+
+These are roadmap-level categories. Keep concrete values in `.env.local` files and do not commit secrets.
 
 ## Useful Debug Views
 

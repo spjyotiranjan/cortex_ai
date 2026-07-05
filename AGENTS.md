@@ -46,21 +46,26 @@ I just finished the core authentication module for CORTEX AI on GitHub. Summariz
 - Production platform access must use user-owned connected accounts; process-level tokens are local development only.
 - Workers must be retry-safe, restart-safe, and resumable.
 - Failures should produce recoverable states, not silent partial data loss.
-- Mock integrations come before real OAuth or real platform APIs.
+- Through Phase 9, mock integrations were used to prove Saga reliability. From Phase 10 onward, do not add product runtime mocks; use real implementations and keep fakes only in tests.
+- General LLM-generated plans must be fully approved by the user before any external side effect executes.
+- Chat is not only an execution surface. It must also answer user questions about connected platforms, previous runs, artifacts, metrics, and stored user knowledge.
+- Read-only knowledge refreshes may query connected platforms for answer intents when authenticated, audited, and source-labeled. Writes, publishes, updates, and other side effects still require approval.
+- User identity must come from Auth.js sessions, not typed `userId` inputs, once Phase 10 starts.
+- User memory and the user knowledge graph must be isolated by authenticated user and stored durably with Postgres plus pgvector.
 - The UI must show real server-side Saga state and events, not fake UI-only progress.
 
 ## Tech Stack
 
 - `apps/api`: NestJS orchestration API.
 - `apps/worker`: BullMQ worker pool in TypeScript.
-- `apps/planner`: Python LangGraph planner service with a deterministic fallback for the flagship workflow.
-- `apps/web`: Next.js simulator/dashboard.
+- `apps/planner`: Python LangGraph planner service, OpenAI-first for structured planning and answer synthesis.
+- `apps/web`: Next.js chat-first workspace and dashboards, using Auth.js sessions.
 - `packages/orchestrator`: shared Saga repository, BullMQ queues, and worker execution runtime.
 - `packages/shared`: shared TypeScript schemas, event names, constants, and helpers.
-- `mcp/github`: GitHub MCP-style service, mock first.
-- `mcp/linkedin`: LinkedIn MCP-style service, mock first.
-- `mcp/google`: Google Sheets/Drive MCP-style service, mock first.
-- `infra`: Docker Compose, Postgres, Redis, migrations, and local infrastructure.
+- `mcp/github`: GitHub MCP-style service.
+- `mcp/linkedin`: LinkedIn MCP-style service.
+- `mcp/google`: Google Sheets/Drive MCP-style service.
+- `infra`: Docker Compose, Postgres, pgvector, Redis, migrations, and local infrastructure.
 
 ## Expected Monorepo Shape
 
@@ -99,6 +104,8 @@ docs/
 
 ## Development Order
 
+Historical Phases 1-9:
+
 1. Build shared schemas first.
 2. Build mock MCP services before real platform APIs.
 3. Build Saga state persistence before workers.
@@ -106,17 +113,28 @@ docs/
 5. Build the simulator after the event stream exists.
 6. Add real GitHub, Google, and LinkedIn integrations last.
 
-Do not introduce real OAuth, real publishing, or platform-specific SDK complexity until the mock end-to-end Saga path works.
+Current Phase 10+ order:
+
+1. Add Auth.js sessions and a durable product user model.
+2. Retire runtime mocks from the product path and require real connected accounts.
+3. Add OpenAI-backed general planning for current platforms.
+4. Add full-plan approval before worker execution.
+5. Replace the simulator-first UI with a chat-first workspace plus dashboards.
+6. Add a user knowledge graph and automatic memory with Postgres pgvector.
+7. Generalize execution across current platforms before adding wider platform coverage.
 
 ## Implementation Rules
 
-- Prefer a working mock end-to-end path before real integration work.
+- Do not add new product runtime mocks after Phase 9. Use real adapters for product behavior and test doubles only in automated tests.
+- Classify each chat message as answer-only, execution-plan, clarification, or unsupported before creating a Saga run.
+- Answer-only chat should retrieve from the user's knowledge graph, prior runs, artifacts, memories, and read-only connected-platform snapshots instead of creating execution side effects.
 - Validate planner output with shared schemas before storing steps or enqueueing jobs.
+- Persist generated plans and require approval of the exact plan version before execution.
 - Persist meaningful Saga state transitions in Postgres.
 - Derive BullMQ job IDs from idempotency keys where appropriate.
 - Make Google Sheets writes upsert by stable workflow or milestone ID; never append blindly on retry.
 - Reuse cached GitHub artifacts during downstream retries unless the user explicitly requests refresh.
-- LinkedIn publish should begin in draft/mock mode and require explicit approval before real publishing.
+- LinkedIn publishing and all other side-effecting platform actions must remain approval-gated.
 - Keep platform adapters narrow; do not leak raw platform SDK details into the orchestrator.
 - If a code change alters architecture, update `docs/decisions.md` and the relevant design doc in the same change.
 
@@ -124,12 +142,17 @@ Do not introduce real OAuth, real publishing, or platform-specific SDK complexit
 
 Before calling a feature complete, verify the relevant parts of:
 
-- The mock flagship workflow succeeds end to end.
-- LinkedIn simulated failure retries with exponential backoff.
+- Auth.js session ownership is enforced for runs, connections, memories, and artifacts.
+- LLM planner output is validated, rejected, or repaired before storage.
+- Full-plan approval gates external side effects.
+- Answer-only chat returns sourced responses without enqueueing side-effecting worker jobs.
+- Real current-platform workflow succeeds end to end with connected accounts.
+- LinkedIn retryable failure retries with exponential backoff through controlled tests.
 - Google Sheets logging is idempotent and does not duplicate rows.
 - Completed GitHub data is cached and reused during retries.
-- The UI shows live Saga state transitions.
-- Tests cover retry and duplicate-prevention paths.
+- The chat UI and dashboards show live Saga state transitions.
+- Automatic memory extraction, knowledge graph retrieval, and platform snapshots are user-scoped.
+- Tests cover retry, duplicate-prevention, auth isolation, approval gating, memory behavior, and knowledge Q&A behavior.
 
 Run available checks when scripts exist:
 

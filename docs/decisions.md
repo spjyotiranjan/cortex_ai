@@ -288,3 +288,173 @@ Consequences:
 - Missing approval maps to `LINKEDIN_APPROVAL_REQUIRED` with `failureMode: "auth_required"` so the run enters `WAITING_FOR_USER`.
 - `POST /runs/:runId/steps/:stepId/approve` persists approval and queues the approved retry.
 - `LINKEDIN_REQUIRE_USER_CONNECTION=true` should be used in production-like runs to prevent process-token fallback.
+
+## 2026-07-05: Use Auth.js Sessions for Product Identity
+
+Decision:
+
+CORTEX AI will use Auth.js sessions in the Next.js web app for product user identity. Users can sign in with Google, GitHub, LinkedIn, or email-password. The typed `userId` field used by the simulator is transitional and should be replaced by the authenticated session user.
+
+Normalized verified primary email is the unique product identity key. The first successful sign-in method sets the CORTEX user's primary email. Later connected provider emails are connection metadata and must not replace the primary email.
+
+Google, GitHub, LinkedIn, and email-password accounts that prove the same primary email should resolve to the same CORTEX user instead of creating duplicate users. Provider accounts that are already linked should resolve to their owning CORTEX user even when the provider account email differs from the user's primary email.
+
+Reason:
+
+The product needs user-owned platform connections, private memory, run history, approvals, and artifacts. These cannot be safely isolated by a manually typed user ID or by treating each OAuth provider account as a separate person. The primary email gives the product a stable account identity, while provider account IDs protect external connections from being shared across different CORTEX users.
+
+Consequences:
+
+- `apps/web` owns Auth.js session handling.
+- Auth.js must support Google, GitHub, LinkedIn, and email-password sign-in.
+- The database must enforce unique normalized primary user email.
+- The first successful sign-in method sets `users.primary_email_normalized`.
+- If a signed-in user connects a provider account with a different email, that provider email is stored on the connection and does not change the user's primary email.
+- Provider sign-in should resolve by already-linked provider account first, then by verified primary email match, then create a new user if no match exists.
+- If a provider does not return a verified email and the provider account is not already linked, the user must complete an explicit email verification or account-linking flow before the provider account can attach to a CORTEX user.
+- The same provider account must not be connected to more than one CORTEX user at a time. Enforce uniqueness by `(platform, external_account_id)` and use provider email as a fallback uniqueness key only when a stable external account ID is unavailable.
+- Provider sign-in should request consent only for the selected provider and create or refresh that provider's platform connection when platform scopes are granted.
+- Email-password sign-in creates a user session but no platform connection until the user connects Google, GitHub, or LinkedIn separately.
+- User-scoped API calls should derive ownership from the authenticated session, not request body `userId`.
+- The API must reject access to runs, connections, memories, and artifacts outside the authenticated user.
+- Local development should be production-like, with environment differences handled by config rather than a different identity model.
+
+## 2026-07-06: Keep Auth.js Provider OAuth Configuration in the Web App
+
+Decision:
+
+Product OAuth provider client IDs, client secrets, scopes, and callback URLs for Google, GitHub, and LinkedIn live with `apps/web`, because Auth.js registers and executes those providers inside the Next.js process.
+
+The legacy `apps/api` `/connections/{platform}/oauth/start` and callback endpoints remain available for direct API smoke tests, but they are not the primary product login or connection path after Phase 10.
+
+Reason:
+
+When provider secrets are placed only in `apps/api/.env.local`, Auth.js cannot register those providers, so the web UI cannot start social sign-in or provider connection through `/api/auth/*`. Keeping product OAuth configuration in `apps/web/.env.local` matches the runtime that owns sessions and provider consent.
+
+Consequences:
+
+- `apps/web/.env.local` owns `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `LINKEDIN_OAUTH_CLIENT_ID`, `LINKEDIN_OAUTH_CLIENT_SECRET`, and provider scope settings for product sign-in.
+- Provider callback URLs in platform developer consoles should use `http://localhost:3000/api/auth/callback/<provider>` for product-path local development.
+- `apps/api/.env.local` only needs provider OAuth client settings when testing the legacy direct API OAuth start/callback endpoints.
+- `apps/worker/.env.local` still needs the shared token encryption key and provider client credentials required for token refresh during execution.
+- `AUTH_PROXY_SECRET`, or a shared `AUTH_SECRET`, must be visible to both `apps/web` and `apps/api` so the web proxy can sign session-user headers and the API can verify them.
+
+## 2026-07-06: Separate Provider Connection From Provider Sign-In
+
+Decision:
+
+The product UI uses a signed, short-lived `/api/auth/connect/:provider` intent before starting OAuth from an already signed-in session. Auth.js provider sign-in remains the login/account-resolution flow. Provider connection consumes the connect intent and links the selected provider account to the current CORTEX user, even when that provider returns a different email from the user's primary email.
+
+Reason:
+
+Calling Auth.js `signIn(provider)` directly from a connection button lets the provider callback resolve or create a user from the provider account/email, which can switch the active session away from the user's existing CORTEX account. Connection management needs different semantics: the authenticated CORTEX user is already known, and the provider account is being attached to that user.
+
+Consequences:
+
+- The first login email remains the durable primary email.
+- Later connected provider emails are stored as metadata and do not replace the session user.
+- An active provider account linked or connected to another CORTEX user returns a product UI connection error telling the user to disconnect it from the other account first.
+- Disconnecting a service revokes the `user_connections` row and marks the matching `auth_provider_accounts` row disconnected so the provider account can be connected elsewhere.
+
+## 2026-07-05: Require Full-Plan Approval Before Execution
+
+Decision:
+
+General LLM-generated plans must be reviewed and approved by the user before any external side effects run.
+
+Reason:
+
+A general planner can produce varied workflows. Even with schema validation, the user needs control over what will be written, published, updated, or logged before the system acts.
+
+Consequences:
+
+- `POST /commands` should create or request a plan, but execution should wait for plan approval.
+- Plan versions must be persisted, and approval must reference the exact approved version.
+- Workers must not enqueue side-effecting platform jobs for unapproved plans.
+- Answer-only chat may perform authenticated read-only retrieval or refresh when audited and source-labeled.
+- Approval state should be auditable and visible in the chat workspace.
+
+## 2026-07-05: Use OpenAI First for the General Planner
+
+Decision:
+
+The first real LLM integration will use an OpenAI-backed provider adapter in the Python planner, while keeping the planner/provider boundary replaceable.
+
+Reason:
+
+OpenAI provides a practical first implementation path for structured planning and embeddings, while the product architecture should not couple Saga execution directly to any model provider.
+
+Consequences:
+
+- The planner service owns model calls. For execution requests, it returns structured execution plans only. For answer requests, it returns sourced answers from retrieved context.
+- Model output must be validated against shared contracts before storage or approval.
+- Unsupported or unsafe planner output should produce a rejection or repair path, not a best-effort execution.
+- Model metadata should be recorded for debugging without storing secrets.
+
+## 2026-07-05: Use Postgres pgvector for Automatic User Memory
+
+Decision:
+
+CORTEX AI will use Postgres with pgvector for automatic user memory, conversation history, and semantic retrieval.
+
+Reason:
+
+Postgres is already the durable source of truth. pgvector keeps local development and production deployment simpler than adding a separate vector database while still supporting memory retrieval.
+
+Consequences:
+
+- Memory tables should be user-scoped and auditable.
+- Memories should be extracted automatically from conversations, completed runs, corrections, and artifacts.
+- Users must be able to view, edit, delete, disable, and re-index memories.
+- Retrieved memory can inform planning, but it must not bypass plan approval.
+
+## 2026-07-05: Build a User Knowledge Graph for Chat Q&A
+
+Decision:
+
+CORTEX AI chat will support both workflow execution and knowledge Q&A over a user-scoped knowledge graph backed by Postgres and pgvector.
+
+Reason:
+
+The product is not only a command runner. Users need to ask questions about connected platforms, prior workflows, artifacts, metrics, and remembered context. A graph model plus semantic retrieval gives the assistant structured relationships and fuzzy recall without adding a separate vector database in the current roadmap.
+
+Consequences:
+
+- Store user-scoped knowledge entities, relations, source records, platform snapshots, and embeddings in Postgres.
+- Extract graph records from conversations, completed runs, artifacts, user corrections, and read-only platform refreshes.
+- Answer-only chat should return source references and freshness metadata.
+- Read-only platform refreshes are allowed for answer intents when authenticated and audited.
+- Side-effecting actions still require plan approval and Saga execution.
+- Users must be able to inspect, correct, delete, disable, merge, and re-index graph-derived knowledge.
+
+## 2026-07-05: Current Platforms First Before Wider Coverage
+
+Decision:
+
+The general agent roadmap will first support GitHub, LinkedIn, and Google Sheets. Broader platform coverage is intentionally deferred.
+
+Reason:
+
+The current platform set already exercises reads, writes, publishing, OAuth, approvals, retries, idempotency, and memory. Generalizing these safely is more important than adding many integrations too early.
+
+Consequences:
+
+- The tool catalog should only expose supported current-platform actions.
+- Requests for unsupported platforms or actions should produce clear unsupported-plan responses.
+- Future platform expansion should build on the same auth, approval, memory, Saga, and MCP boundaries.
+
+## 2026-07-05: Retire Runtime Mocks from Product Phases
+
+Decision:
+
+After Phase 9, new product phases should not add runtime mocks. Existing mock runtime paths should be removed from the product path and retained only as isolated automated test doubles where needed.
+
+Reason:
+
+The project has already proven the Saga and retry model with mocks. The next roadmap is product implementation: auth, real LLM planning, user memory, real connected accounts, and user-facing control.
+
+Consequences:
+
+- Runtime mock endpoints and simulator failure toggles should not be part of the product UX.
+- Local development should use real adapters, sandbox/test accounts, or isolated test doubles.
+- Automated tests may fake external services, but production code paths should be real implementation paths.

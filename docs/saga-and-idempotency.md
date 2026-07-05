@@ -25,6 +25,12 @@ After summary generation, LinkedIn and Google can run independently.
 
 ## State Transitions
 
+Phase 13+ should add plan-review state before queueing side-effecting external work. This is planned approval state, not yet part of the current Saga status enum:
+
+```text
+PLAN_GENERATED -> WAITING_FOR_APPROVAL -> APPROVED -> QUEUED/RUNNING
+```
+
 Typical successful step:
 
 ```text
@@ -78,6 +84,17 @@ github:{repoOwner}/{repoName}:{branch}:{since}:{runId}
 
 Retrying downstream steps should reuse the cached GitHub artifact unless the user explicitly requests a refresh.
 
+## Read-Only Knowledge Refreshes
+
+Answer-only chat can use read-only platform refreshes to update the user's knowledge graph or platform snapshots. These refreshes are not Saga side effects because they do not write, publish, update, or delete external data.
+
+Rules:
+
+- Refreshes must be authenticated as the current user.
+- Refreshes must be audited with source, freshness, and requested scope.
+- Refreshes must not enqueue side-effecting worker jobs.
+- If refreshed data later feeds an execution plan, that plan still needs approval before side-effecting work.
+
 ## LinkedIn Publish Idempotency
 
 Publishing is a side effect. The worker must check whether a previous publish artifact exists for the same idempotency key before attempting another publish.
@@ -88,7 +105,7 @@ Rules:
 - If no artifact exists and the step is allowed to publish, call LinkedIn.
 - If publish result is ambiguous after timeout, mark the step as `RETRY_SCHEDULED` and perform a reconciliation check before retrying.
 
-The MVP can start with draft mode and simulated publish mode.
+Through Phase 9, the MVP used draft and simulated publish paths to prove Saga behavior. Phase 11+ product execution should use real connected-account adapters, with test doubles only in automated tests.
 
 ## Google Sheets Idempotency
 

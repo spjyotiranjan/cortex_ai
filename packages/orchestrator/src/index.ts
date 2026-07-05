@@ -1,3 +1,4 @@
+export * from "./auth-repository";
 export * from "./connection-repository";
 export * from "./database";
 export * from "./execution-queues";

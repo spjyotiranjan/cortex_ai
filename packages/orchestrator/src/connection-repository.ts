@@ -270,48 +270,96 @@ export class ConnectionRepository {
     const encryptionKey = this.requiredEncryptionKey();
     const encryptedAccessToken = encryptToken(input.accessToken, encryptionKey);
     const encryptedRefreshToken = input.refreshToken ? encryptToken(input.refreshToken, encryptionKey) : null;
-    const result = await this.db.query<UserConnectionRow>(
-      `
-        INSERT INTO user_connections (
-          id,
-          user_id,
-          platform,
-          status,
-          external_account_id,
-          external_account_login,
-          scopes,
-          access_token_ciphertext,
-          refresh_token_ciphertext,
-          token_expires_at,
-          metadata
-        )
-        VALUES ($1, $2, $3, 'connected', $4, $5, $6, $7, $8, $9, $10::jsonb)
-        ON CONFLICT (user_id, platform, external_account_id)
-        DO UPDATE SET
-          status = 'connected',
-          external_account_login = EXCLUDED.external_account_login,
-          scopes = EXCLUDED.scopes,
-          access_token_ciphertext = EXCLUDED.access_token_ciphertext,
-          refresh_token_ciphertext = COALESCE(EXCLUDED.refresh_token_ciphertext, user_connections.refresh_token_ciphertext),
-          token_expires_at = EXCLUDED.token_expires_at,
-          metadata = EXCLUDED.metadata
-        RETURNING *
-      `,
-      [
-        id,
-        input.userId,
-        input.platform,
-        input.externalAccountId,
-        input.externalAccountLogin,
-        input.scopes,
-        encryptedAccessToken,
-        encryptedRefreshToken,
-        input.tokenExpiresAt ?? null,
-        input.metadata ?? {}
-      ]
-    );
+    const values = [
+      input.userId,
+      input.platform,
+      input.externalAccountId,
+      input.externalAccountLogin,
+      input.scopes,
+      encryptedAccessToken,
+      encryptedRefreshToken,
+      input.tokenExpiresAt ?? null,
+      input.metadata ?? {}
+    ];
 
-    return mapConnection(result.rows[0]);
+    return this.db.transaction(async (client) => {
+      const sameUserResult = await client.query<UserConnectionRow>(
+        `
+          UPDATE user_connections
+          SET status = 'connected',
+              external_account_login = $4,
+              scopes = $5,
+              access_token_ciphertext = $6,
+              refresh_token_ciphertext = COALESCE($7, refresh_token_ciphertext),
+              token_expires_at = $8,
+              metadata = $9::jsonb
+          WHERE user_id = $1
+            AND platform = $2
+            AND external_account_id = $3
+          RETURNING *
+        `,
+        values
+      );
+      if (sameUserResult.rows[0]) {
+        return mapConnection(sameUserResult.rows[0]);
+      }
+
+      const disconnectedResult = await client.query<UserConnectionRow>(
+        `
+          UPDATE user_connections
+          SET user_id = $1,
+              status = 'connected',
+              external_account_login = $4,
+              scopes = $5,
+              access_token_ciphertext = $6,
+              refresh_token_ciphertext = COALESCE($7, refresh_token_ciphertext),
+              token_expires_at = $8,
+              metadata = $9::jsonb
+          WHERE platform = $2
+            AND external_account_id = $3
+            AND status <> 'connected'
+          RETURNING *
+        `,
+        values
+      );
+      if (disconnectedResult.rows[0]) {
+        return mapConnection(disconnectedResult.rows[0]);
+      }
+
+      const insertedResult = await client.query<UserConnectionRow>(
+        `
+          INSERT INTO user_connections (
+            id,
+            user_id,
+            platform,
+            status,
+            external_account_id,
+            external_account_login,
+            scopes,
+            access_token_ciphertext,
+            refresh_token_ciphertext,
+            token_expires_at,
+            metadata
+          )
+          VALUES ($1, $2, $3, 'connected', $4, $5, $6, $7, $8, $9, $10::jsonb)
+          RETURNING *
+        `,
+        [
+          id,
+          input.userId,
+          input.platform,
+          input.externalAccountId,
+          input.externalAccountLogin,
+          input.scopes,
+          encryptedAccessToken,
+          encryptedRefreshToken,
+          input.tokenExpiresAt ?? null,
+          input.metadata ?? {}
+        ]
+      );
+
+      return mapConnection(insertedResult.rows[0]);
+    });
   }
 
   async updateConnectionTokens(connectionId: string, input: UpdateConnectionTokensInput) {

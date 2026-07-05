@@ -33,6 +33,53 @@ button:disabled {
   padding: 28px;
 }
 
+.auth-shell {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+}
+
+.auth-panel {
+  display: grid;
+  width: min(460px, 100%);
+  gap: 18px;
+  padding: 22px;
+  border: 1px solid #dbe3ea;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.social-grid,
+.email-auth-form {
+  display: grid;
+  gap: 10px;
+}
+
+.segmented-control {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #dbe3ea;
+  border-radius: 8px;
+  background: #f5f7fa;
+}
+
+.segment {
+  min-height: 34px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #43515c;
+  font-weight: 700;
+}
+
+.active-segment {
+  border-color: #cbd5dd;
+  background: #ffffff;
+  color: #172026;
+}
+
 .top-bar {
   display: flex;
   align-items: flex-start;

@@ -2,7 +2,7 @@
 
 ## Strategy
 
-Integrations should be built in this order:
+Historical integration order through Phase 9:
 
 1. Mock adapters.
 2. Real GitHub read integration.
@@ -10,7 +10,42 @@ Integrations should be built in this order:
 4. LinkedIn draft mode.
 5. LinkedIn publish mode with explicit approval.
 
-This order keeps the reliability layer testable before OAuth and platform approval complexity enters the project.
+This order proved the reliability layer before OAuth and platform approval complexity entered the project.
+
+Phase 10+ integration direction:
+
+- Do not add new runtime mocks to product phases.
+- Replace existing mock-first product paths with real connected-account execution.
+- Keep external-service fakes only inside automated tests and contract tests.
+- Generalize only the current platforms first: GitHub, LinkedIn, and Google Sheets.
+- Add wider platform coverage later after auth, approval, LLM planning, memory, and current-platform generalization are stable.
+
+LLM and memory integrations:
+
+- The planner uses an OpenAI-backed provider adapter first.
+- Embedding generation uses the same provider boundary for pgvector memory.
+- Execution planner output remains structured JSON only. Answer synthesis returns sourced answers from retrieved context. The planner must not call tools or platform APIs directly.
+- Retrieved user memory and knowledge graph context can inform planning but cannot bypass approval or connection checks.
+- Answer-only chat uses retrieved memories, prior runs, artifacts, platform snapshots, and source records to answer questions without creating side-effecting execution jobs.
+
+## Connected Platform Knowledge and Q&A
+
+Chat is a knowledge interface as well as an execution interface.
+
+Supported answer sources should include:
+
+- Completed Saga runs, steps, artifacts, summaries, and audit events.
+- User memories and graph entities extracted from conversations and prior workflows.
+- Read-only platform snapshots from connected GitHub, Google, and LinkedIn accounts.
+- Platform metrics where the connected account and granted scopes make those metrics available.
+
+Rules:
+
+- Each answer should include source references and freshness metadata.
+- If a question needs data that has not been synced, the system may perform an authenticated read-only refresh through the appropriate MCP boundary.
+- Read-only refreshes must be audited and associated with the authenticated user.
+- Writes, publishes, updates, and other side-effecting actions still require an approved plan.
+- If a platform does not expose a requested metric through available APIs or scopes, the assistant should say that clearly rather than inventing data.
 
 ## User-Owned Connections
 
@@ -20,7 +55,15 @@ Local developer tokens are allowed only for smoke testing real adapters before t
 
 Expected production model:
 
-- Users connect each platform from the simulator or account settings.
+- Users can sign in through Google, GitHub, LinkedIn, or email-password.
+- Google, GitHub, and LinkedIn sign-in flows request consent only for the selected provider.
+- When a provider sign-in grants platform scopes, that same OAuth flow creates or refreshes the user's connection for that provider.
+- Email-password sign-in creates the CORTEX account but no platform connection until the user connects one from account settings.
+- Users can also connect or reconnect each platform from account settings.
+- A normalized verified primary email is unique across CORTEX users.
+- The first successful sign-in method sets the user's primary email. Later connected provider account emails are connection metadata and do not replace the primary email.
+- Provider connection from an already signed-in session uses a signed connect intent so a different provider email links to the current CORTEX user instead of replacing the session user.
+- A connected provider account is exclusive to one CORTEX user at a time. The same Google, GitHub, or LinkedIn account cannot be connected to another CORTEX user until it is disconnected from the current user.
 - The API owns OAuth initiation, callback handling, connection status, and revocation.
 - Postgres stores connection metadata such as `user_id`, `platform`, scopes, external account ID, status, and timestamps.
 - Access and refresh tokens are encrypted before storage or stored in a managed secrets vault.
@@ -49,6 +92,21 @@ Phase 9 implemented LinkedIn behavior:
 - `apps/worker` resolves a LinkedIn token by Saga `userId` before executing the publish step, checks for `w_member_social`, and forwards the token plus author URN to the LinkedIn MCP service.
 - `mcp/linkedin` keeps draft generation side-effect free and supports real `POST /rest/posts` publishing only when the request carries `approved: true`.
 - `LINKEDIN_REQUIRE_USER_CONNECTION=true` disables env-token fallback for worker execution.
+
+Phase 10 implemented product identity behavior:
+
+- `apps/web` owns Auth.js session handling for Google, GitHub, LinkedIn, and email-password.
+- Product OAuth client IDs, client secrets, and provider scopes live in `apps/web/.env.local` because Auth.js provider registration runs in the Next.js process.
+- Product provider callback URLs use `http://localhost:3000/api/auth/callback/<provider>`.
+- LinkedIn sign-in should use the minimal OIDC scope `openid profile email`; `w_member_social` is only for publish-capable LinkedIn connection/reconnect flows after the LinkedIn app has that permission.
+- `app_users` stores the durable user with unique normalized primary email.
+- `auth_provider_accounts` stores exclusive provider account links.
+- Provider sign-in can create or refresh the matching `user_connections` row when platform scopes and tokens are granted.
+- Provider connection uses `/api/auth/connect/:provider` to create a signed, short-lived connect intent before Auth.js OAuth. The callback consumes that intent and links the provider account to the current session user even when the provider email differs from the user's primary email.
+- `apps/web` needs `CONNECTION_TOKEN_ENCRYPTION_KEY` when provider sign-in stores user connection tokens.
+- The web app proxies product API calls through `/api/cortex/*` and signs session-user headers for `apps/api`.
+- The API OAuth start/callback endpoints remain for legacy direct API smoke tests and are not the primary product sign-in or connection path.
+- Direct typed `userId` remains only a transitional API smoke-test path.
 
 ## GitHub
 
@@ -221,6 +279,8 @@ Do not commit real tokens.
 
 Expected secret categories:
 
+- Auth.js secret and provider configuration.
+- OpenAI API key and model configuration.
 - GitHub app or personal access token for local development only.
 - Google OAuth client credentials.
 - LinkedIn OAuth client credentials.
@@ -234,9 +294,9 @@ Expected user-secret categories:
 
 User tokens must be encrypted at rest or delegated to a managed secrets vault. They should be referenced by connection IDs in application data rather than copied into Saga payloads or logs.
 
-## Mock Mode
+## Runtime Mock Retirement
 
-Mock mode should still use:
+Through Phase 9, mock mode must still use:
 
 - Real Saga state transitions.
 - Real worker queues.
@@ -244,3 +304,5 @@ Mock mode should still use:
 - Real event streaming.
 
 Only platform API calls should be mocked.
+
+From Phase 11 onward, product runtime should not depend on mock MCP responses, mock execution endpoints, or simulator failure toggles. Automated tests may still use test doubles, fake HTTP servers, and fixture responses to cover failure behavior without hitting live external services.
