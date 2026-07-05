@@ -75,6 +75,25 @@ interface FailureSimulationState {
   failNextOnly: boolean;
 }
 
+interface UserConnectionView {
+  id: string;
+  userId: string;
+  platform: "github" | "google" | "linkedin";
+  status: "connected" | "revoked" | "expired" | "error";
+  externalAccountLogin: string;
+  scopes: string[];
+  updatedAt: string;
+}
+
+interface ConnectionsResponse {
+  userId: string;
+  connections: UserConnectionView[];
+}
+
+interface OAuthStartResponse {
+  authorizationUrl: string;
+}
+
 type InspectorSelection =
   | { kind: "run"; label: string; value: unknown }
   | { kind: "step"; label: string; value: unknown }
@@ -106,9 +125,12 @@ export default function Home() {
     failNextOnly: false
   });
   const [eventStreamStatus, setEventStreamStatus] = useState("idle");
+  const [connections, setConnections] = useState<UserConnectionView[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isApplyingFailure, setIsApplyingFailure] = useState(false);
+  const [connectingPlatform, setConnectingPlatform] = useState<"github" | "google" | "linkedin" | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
 
   const refreshRun = useCallback(async (targetRunId: string) => {
     const nextRun = await requestJson<SagaRunView>(`/runs/${encodeURIComponent(targetRunId)}`);
@@ -116,11 +138,56 @@ export default function Home() {
     setSelection((current) => current ?? { kind: "run", label: nextRun.id, value: nextRun });
   }, []);
 
+  const refreshConnections = useCallback(async (targetUserId: string) => {
+    const response = await requestJson<ConnectionsResponse>(`/connections?userId=${encodeURIComponent(targetUserId)}`);
+    setConnections(response.connections);
+  }, []);
+
   useEffect(() => {
     void requestJson<FailureSimulationState>("/simulate/failure")
       .then(setFailureState)
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    void refreshConnections(userId).catch(() => undefined);
+  }, [refreshConnections, userId]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const genericPlatform = params.get("connectionPlatform");
+    const genericStatus = params.get("connectionStatus");
+    const legacyGithubStatus = params.get("githubConnection");
+    const legacyGoogleStatus = params.get("googleConnection");
+    const legacyLinkedInStatus = params.get("linkedinConnection");
+    const platform = parseConnectionCallbackPlatform(
+      genericPlatform,
+      legacyGithubStatus,
+      legacyGoogleStatus,
+      legacyLinkedInStatus
+    );
+    const status = genericStatus ?? legacyGithubStatus ?? legacyGoogleStatus ?? legacyLinkedInStatus;
+    if (!platform || !status) {
+      return;
+    }
+
+    const callbackUserId = params.get("userId") ?? userId;
+    if (callbackUserId !== userId) {
+      setUserId(callbackUserId);
+    }
+
+    if (status === "connected") {
+      setErrorMessage(null);
+      setConnectionNotice(`${connectionLabel(platform)} connected.`);
+      void refreshConnections(callbackUserId);
+      replaceOAuthCallbackUrl();
+      return;
+    }
+
+    setErrorMessage(params.get("message") ?? "Connection failed.");
+    setConnectionNotice(null);
+    replaceOAuthCallbackUrl();
+  }, [refreshConnections, userId]);
 
   useEffect(() => {
     if (!runId) {
@@ -167,10 +234,14 @@ export default function Home() {
   const retryTimeline = useMemo(() => run?.steps.filter((step) => step.attempts > 0 || step.nextRetryAt || step.error) ?? [], [run]);
   const platformSummaries = useMemo(() => summarizePlatforms(run), [run]);
   const selectedPayload = selection ?? (run ? { kind: "run", label: run.id, value: run } : null);
+  const githubConnection = connections.find((connection) => connection.platform === "github" && connection.status === "connected");
+  const googleConnection = connections.find((connection) => connection.platform === "google" && connection.status === "connected");
+  const linkedInConnection = connections.find((connection) => connection.platform === "linkedin" && connection.status === "connected");
 
   async function submitCommand() {
     setIsSubmitting(true);
     setErrorMessage(null);
+    setConnectionNotice(null);
     setEvents([]);
     setSelection(null);
 
@@ -236,6 +307,53 @@ export default function Home() {
     }
   }
 
+  async function connectPlatform(platform: "github" | "google" | "linkedin") {
+    setConnectingPlatform(platform);
+    setErrorMessage(null);
+    setConnectionNotice(null);
+
+    try {
+      const redirectAfter = new URL(window.location.origin + window.location.pathname);
+      redirectAfter.searchParams.set("userId", userId);
+      const response = await requestJson<OAuthStartResponse>(`/connections/${platform}/oauth/start`, {
+        method: "POST",
+        body: JSON.stringify({
+          userId,
+          redirectAfter: redirectAfter.toString()
+        })
+      });
+      window.location.assign(response.authorizationUrl);
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+      setConnectingPlatform(null);
+    }
+  }
+
+  async function revokeConnection(connectionId: string) {
+    setErrorMessage(null);
+    await requestJson(`/connections/${encodeURIComponent(connectionId)}?userId=${encodeURIComponent(userId)}`, {
+      method: "DELETE"
+    });
+    await refreshConnections(userId);
+  }
+
+  async function approveStep(stepId: string) {
+    if (!runId) {
+      return;
+    }
+
+    setErrorMessage(null);
+    try {
+      await requestJson(`/runs/${encodeURIComponent(runId)}/steps/${encodeURIComponent(stepId)}/approve`, {
+        method: "POST",
+        body: JSON.stringify({})
+      });
+      await refreshRun(runId);
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+    }
+  }
+
   return (
     <main className="app-shell">
       <section className="top-bar">
@@ -252,6 +370,7 @@ export default function Home() {
       </section>
 
       {errorMessage ? <div className="error-banner">{errorMessage}</div> : null}
+      {connectionNotice ? <div className="success-banner">{connectionNotice}</div> : null}
 
       <section className="control-grid">
         <form
@@ -353,6 +472,81 @@ export default function Home() {
         </section>
       </section>
 
+      <section className="connection-panel">
+        <div className="section-heading">
+          <h2>Connections</h2>
+          <button className="secondary-button" onClick={() => void refreshConnections(userId)} type="button">
+            Refresh
+          </button>
+        </div>
+        <div className="connection-row">
+          <div>
+            <p className="eyebrow">GitHub</p>
+            <h3>{githubConnection ? `Connected as ${githubConnection.externalAccountLogin}` : "Not connected"}</h3>
+            <p>
+              {githubConnection
+                ? `Scopes: ${githubConnection.scopes.join(", ") || "none reported"}`
+                : "Connect GitHub to fetch repository data with this user's authorization."}
+            </p>
+          </div>
+          <div className="connection-actions">
+            {githubConnection ? (
+              <button className="secondary-button" onClick={() => void revokeConnection(githubConnection.id)} type="button">
+                Revoke
+              </button>
+            ) : (
+              <button className="primary-button" disabled={connectingPlatform === "github"} onClick={() => void connectPlatform("github")} type="button">
+                {connectingPlatform === "github" ? "Opening GitHub..." : "Connect GitHub"}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="connection-row">
+          <div>
+            <p className="eyebrow">Google Sheets</p>
+            <h3>{googleConnection ? `Connected as ${googleConnection.externalAccountLogin}` : "Not connected"}</h3>
+            <p>
+              {googleConnection
+                ? `Scopes: ${googleConnection.scopes.join(", ") || "none reported"}`
+                : "Connect Google to upsert milestone rows into the selected spreadsheet."}
+            </p>
+          </div>
+          <div className="connection-actions">
+            {googleConnection ? (
+              <button className="secondary-button" onClick={() => void revokeConnection(googleConnection.id)} type="button">
+                Revoke
+              </button>
+            ) : (
+              <button className="primary-button" disabled={connectingPlatform === "google"} onClick={() => void connectPlatform("google")} type="button">
+                {connectingPlatform === "google" ? "Opening Google..." : "Connect Google"}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="connection-row">
+          <div>
+            <p className="eyebrow">LinkedIn</p>
+            <h3>{linkedInConnection ? `Connected as ${linkedInConnection.externalAccountLogin}` : "Not connected"}</h3>
+            <p>
+              {linkedInConnection
+                ? `Scopes: ${linkedInConnection.scopes.join(", ") || "none reported"}`
+                : "Connect LinkedIn to draft posts and approve real publishing with this user's authorization."}
+            </p>
+          </div>
+          <div className="connection-actions">
+            {linkedInConnection ? (
+              <button className="secondary-button" onClick={() => void revokeConnection(linkedInConnection.id)} type="button">
+                Revoke
+              </button>
+            ) : (
+              <button className="primary-button" disabled={connectingPlatform === "linkedin"} onClick={() => void connectPlatform("linkedin")} type="button">
+                {connectingPlatform === "linkedin" ? "Opening LinkedIn..." : "Connect LinkedIn"}
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
       <section className="graph-section">
         <div className="section-heading">
           <h2>Saga graph</h2>
@@ -433,14 +627,20 @@ export default function Home() {
                   <p>{step.status}</p>
                   {step.nextRetryAt ? <small>Next retry: {formatTime(step.nextRetryAt)}</small> : <small>Attempts: {step.attempts}</small>}
                 </div>
-                <button
-                  className="secondary-button"
-                  disabled={!retryableStatuses.includes(step.status)}
-                  onClick={() => void retryStep(step.id)}
-                  type="button"
-                >
-                  Retry now
-                </button>
+                {needsLinkedInApproval(step) ? (
+                  <button className="primary-button" onClick={() => void approveStep(step.id)} type="button">
+                    Approve publish
+                  </button>
+                ) : (
+                  <button
+                    className="secondary-button"
+                    disabled={!retryableStatuses.includes(step.status)}
+                    onClick={() => void retryStep(step.id)}
+                    type="button"
+                  >
+                    Retry now
+                  </button>
+                )}
               </article>
             ))}
             {retryTimeline.length === 0 ? <div className="empty-state">Retry attempts and waiting states appear after execution starts.</div> : null}
@@ -573,4 +773,59 @@ function formatTime(value: string) {
 
 function messageForError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
+}
+
+function parseConnectionCallbackPlatform(
+  genericPlatform: string | null,
+  legacyGithubStatus: string | null,
+  legacyGoogleStatus: string | null,
+  legacyLinkedInStatus: string | null
+): "github" | "google" | "linkedin" | null {
+  if (genericPlatform === "github" || genericPlatform === "google" || genericPlatform === "linkedin") {
+    return genericPlatform;
+  }
+
+  if (legacyGithubStatus) {
+    return "github";
+  }
+
+  if (legacyGoogleStatus) {
+    return "google";
+  }
+
+  if (legacyLinkedInStatus) {
+    return "linkedin";
+  }
+
+  return null;
+}
+
+function connectionLabel(platform: "github" | "google" | "linkedin") {
+  if (platform === "github") {
+    return "GitHub";
+  }
+
+  return platform === "google" ? "Google" : "LinkedIn";
+}
+
+function needsLinkedInApproval(step: SagaStepView) {
+  return step.id === "publish_linkedin_post" && step.error?.code === "LINKEDIN_APPROVAL_REQUIRED";
+}
+
+function replaceOAuthCallbackUrl() {
+  const url = new URL(window.location.href);
+  for (const key of [
+    "connectionPlatform",
+    "connectionStatus",
+    "githubConnection",
+    "googleConnection",
+    "linkedinConnection",
+    "connectionId",
+    "message",
+    "userId"
+  ]) {
+    url.searchParams.delete(key);
+  }
+
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
 }

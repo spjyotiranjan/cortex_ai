@@ -26,13 +26,19 @@ User command
   -> UI receives live events
 ```
 
-Phase 6 status:
+Phase 8 status:
 
 - `POST /commands` currently stores the deterministic flagship fallback plan and enqueues `saga.control`.
 - The worker processes `saga.control`, `github.read`, `linkedin.publish`, and `google.sheet`.
 - The Phase 4 `mock-mcp-execution` API endpoint remains only as a direct smoke-test path.
 - `GET /runs/:runId/events` streams Postgres outbox events to the simulator through Server-Sent Events.
 - `apps/web` submits real commands, displays real Saga state, configures LinkedIn mock failures through the API, and exposes manual step retry controls.
+- `mcp/github` can fetch real GitHub repository metadata and recent commits when `GITHUB_INTEGRATION_MODE=real` is configured.
+- The current GitHub environment token is a local development path only. Production multi-user workflows require user-owned connected accounts.
+- Phase 7.5 adds GitHub OAuth connection endpoints, encrypted token storage, and worker credential resolution by `userId`.
+- `mcp/google` can upsert real Google Sheets milestone rows when `GOOGLE_INTEGRATION_MODE=real` is configured.
+- Phase 8 adds Google OAuth connection endpoints, encrypted access/refresh token storage, worker token refresh, and idempotent row updates by `workflow_id`.
+- Phase 9 adds LinkedIn OAuth connection endpoints, worker credential forwarding, side-effect-free draft generation, and approval-gated real publishing.
 
 ## Main Components
 
@@ -83,6 +89,22 @@ Each platform gets its own boundary:
 - `mcp-google`: Sheets milestone upsert and Drive/Docs extensions later.
 
 MCP tools should expose narrow, stable operations rather than leaking raw platform SDK details into the orchestrator.
+
+### User Connections
+
+Production platform access must be scoped to the user who owns the workflow.
+
+Responsibilities:
+
+- Store platform connection metadata per user.
+- Keep access tokens encrypted or in a managed secrets vault.
+- Resolve credentials by `userId` and platform before worker execution.
+- Pass scoped credentials to MCP calls for the current request.
+- Surface missing, expired, or revoked credentials as recoverable `auth_required` states.
+
+Phase 7.5 starts this foundation with GitHub. Phase 8 reuses it for Google Sheets. Phase 9 reuses it for LinkedIn.
+
+Environment-level tokens are acceptable for local adapter smoke tests only. They are not the production authorization model for GitHub, Google, or LinkedIn.
 
 ### Simulator Web App
 

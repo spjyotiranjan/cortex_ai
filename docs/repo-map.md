@@ -12,7 +12,10 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 - Phase 4 mock MCP behavior is implemented.
 - Phase 5 BullMQ worker execution is implemented for the mock MCP workflow path.
 - Phase 6 simulator UI and API event streams are implemented for the mock workflow path.
-- Real platform integrations are later phases.
+- Phase 7 real GitHub read integration is implemented behind the GitHub MCP boundary.
+- Phase 7.5 GitHub user-owned connection/OAuth foundation is implemented.
+- Phase 8 real Google Sheets integration is implemented behind the Google MCP boundary.
+- Phase 9 LinkedIn OAuth, real adapter mode, and approval-gated publishing are implemented.
 
 ## Directory Tree
 
@@ -31,6 +34,7 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   +-- src/
 |   |   |   +-- database.ts
 |   |   |   +-- fallback-plan.ts
+|   |   |   +-- github-oauth.ts
 |   |   |   +-- main.ts
 |   |   |   +-- mock-mcp-workflow-executor.ts
 |   |   |   +-- saga-repository.ts
@@ -73,33 +77,50 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   +-- postgres/
 |   |   +-- migrations/
 |   |       +-- 001_saga_state.sql
+|   |       +-- 002_user_connections.sql
 |   +-- redis/
 +-- mcp/
 |   +-- github/
 |   |   +-- package.json
 |   |   +-- tsconfig.json
-|   |   +-- src/main.ts
+|   |   +-- src/
+|   |   |   +-- github-client.ts
+|   |   |   +-- main.ts
+|   |   +-- test/
+|   |       +-- github-client.test.ts
 |   +-- google/
 |   |   +-- package.json
 |   |   +-- tsconfig.json
-|   |   +-- src/main.ts
+|   |   +-- src/
+|   |   |   +-- google-client.ts
+|   |   |   +-- main.ts
+|   |   +-- test/
+|   |       +-- google-client.test.ts
 |   +-- linkedin/
 |       +-- package.json
 |       +-- tsconfig.json
-|       +-- src/main.ts
+|       +-- src/
+|       |   +-- linkedin-client.ts
+|       |   +-- main.ts
+|       +-- test/
+|           +-- linkedin-client.test.ts
 +-- packages/
 |   +-- orchestrator/
 |   |   +-- package.json
 |   |   +-- tsconfig.json
 |   |   +-- src/
+|   |   |   +-- connection-repository.ts
 |   |   |   +-- database.ts
 |   |   |   +-- execution-queues.ts
 |   |   |   +-- fallback-plan.ts
+|   |   |   +-- google-oauth-client.ts
+|   |   |   +-- linkedin-oauth-client.ts
 |   |   |   +-- mock-mcp-workflow-executor.ts
 |   |   |   +-- saga-repository.ts
 |   |   |   +-- saga-state.ts
 |   |   |   +-- index.ts
 |   |   +-- test/
+|   |       +-- connection-repository.test.ts
 |   |       +-- execution-queues.test.ts
 |   +-- shared/
 |       +-- fixtures/
@@ -146,8 +167,18 @@ POST /runs/:runId/mock-execution
 POST /runs/:runId/mock-mcp-execution
 POST /runs/:runId/queue
 POST /runs/:runId/steps/:stepId/retry
+POST /runs/:runId/steps/:stepId/approve
 GET /simulate/failure
 POST /simulate/failure
+GET /connections
+POST /connections/github/oauth/start
+GET /connections/github/oauth/callback
+POST /connections/google/oauth/start
+GET /connections/google/oauth/callback
+POST /connections/linkedin/oauth/start
+GET /connections/linkedin/oauth/callback
+GET /connections/:connectionId/health
+DELETE /connections/:connectionId
 ```
 
 Notes:
@@ -158,9 +189,19 @@ Notes:
 - `POST /runs/:runId/mock-mcp-execution` is the Phase 4 mock end-to-end endpoint. It calls the GitHub, LinkedIn, and Google MCP mock services directly from the API and remains as a temporary smoke path. The Phase 5 worker queue path is the primary execution path.
 - `POST /runs/:runId/queue` enqueues an existing persisted run into `saga.control`.
 - `POST /runs/:runId/steps/:stepId/retry` manually queues a retryable or waiting step.
+- `POST /runs/:runId/steps/:stepId/approve` persists explicit approval for `publish_linkedin_post` and queues the retry.
 - `GET /runs/:runId/events` streams Postgres outbox events as Server-Sent Events.
 - `GET /simulate/failure` reads the current LinkedIn mock failure setting through the API boundary.
 - `POST /simulate/failure` updates the LinkedIn mock failure setting through the API boundary.
+- `GET /connections` lists a user's platform connections.
+- `POST /connections/github/oauth/start` starts GitHub OAuth for a user-owned connection.
+- `GET /connections/github/oauth/callback` completes GitHub OAuth and stores an encrypted user token.
+- `POST /connections/google/oauth/start` starts Google OAuth for a user-owned Google Sheets connection.
+- `GET /connections/google/oauth/callback` completes Google OAuth and stores encrypted user tokens.
+- `POST /connections/linkedin/oauth/start` starts LinkedIn OAuth for a user-owned LinkedIn connection.
+- `GET /connections/linkedin/oauth/callback` completes LinkedIn OAuth and stores encrypted user tokens.
+- `GET /connections/:connectionId/health` checks a stored GitHub, Google, or LinkedIn connection.
+- `DELETE /connections/:connectionId` revokes a user connection.
 
 ### `apps/web` on port `3000`
 
@@ -169,7 +210,7 @@ GET /
 GET /api/health
 ```
 
-The Phase 6 simulator submits commands to `apps/api`, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, configures LinkedIn mock failures through `POST /simulate/failure`, and can manually retry eligible steps.
+The Phase 6/9 simulator submits commands to `apps/api`, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, configures LinkedIn mock failures through `POST /simulate/failure`, can manually retry eligible steps, and can approve a blocked LinkedIn publish step.
 
 ### `apps/worker` on port `4100`
 
@@ -196,7 +237,7 @@ GET http://localhost:5102/health  mcp/linkedin
 GET http://localhost:5103/health  mcp/google
 ```
 
-Implemented mock operations:
+Implemented operations:
 
 ```http
 POST http://localhost:5101/tools/get-recent-commits
@@ -213,15 +254,15 @@ GET  http://localhost:5103/mock/rows
 POST http://localhost:5103/mock/reset
 ```
 
-MCP services are mock-only. They do not call real GitHub, LinkedIn, Google, OAuth, or platform SDKs.
+The GitHub MCP service supports mock mode by default and real GitHub REST API mode when `GITHUB_INTEGRATION_MODE=real` is configured. The Google MCP service supports mock mode by default and real Google Sheets API mode when `GOOGLE_INTEGRATION_MODE=real` is configured. The LinkedIn MCP service supports mock mode by default and real LinkedIn REST API publish mode when `LINKEDIN_INTEGRATION_MODE=real` is configured. Process-level tokens are local developer smoke-test paths only; production should use user-owned connected accounts.
 
 ## Planned API Contract Endpoints
 
-The planned Phase 6 endpoints are now implemented for the mock workflow path. Future planned API work begins with real platform integration and approval-gated LinkedIn publishing.
+The planned Phase 9 endpoints are implemented. Future planned API work begins with hardening, observability, and production deployment controls.
 
 ## Database Tables
 
-Created by `infra/postgres/migrations/001_saga_state.sql`:
+Created by `infra/postgres/migrations/001_saga_state.sql` and `infra/postgres/migrations/002_user_connections.sql`:
 
 ```text
 schema_migrations
@@ -231,6 +272,8 @@ idempotency_keys
 platform_artifacts
 outbox_events
 audit_logs
+user_connections
+oauth_connection_states
 ```
 
 Meaning:
@@ -241,6 +284,8 @@ Meaning:
 - `platform_artifacts`: durable platform outputs such as commit data, post IDs, or sheet rows.
 - `outbox_events`: events to publish later to UI or workers.
 - `audit_logs`: durable transition history for debugging and traceability.
+- `user_connections`: per-user platform connection metadata and encrypted token material.
+- `oauth_connection_states`: short-lived OAuth CSRF state records.
 
 ## Root Scripts
 
@@ -280,7 +325,9 @@ Mock MCP workflow execution:
 - `packages/orchestrator/test/execution-queues.test.ts`
 - `apps/api/test/mock-mcp-workflow-executor.db.test.ts`
 - `mcp/github/src/main.ts`
+- `mcp/github/src/github-client.ts`
 - `mcp/linkedin/src/main.ts`
+- `mcp/linkedin/src/linkedin-client.ts`
 - `mcp/google/src/main.ts`
 
 Simulator UI and event stream:
@@ -289,6 +336,31 @@ Simulator UI and event stream:
 - `apps/web/app/globals.css`
 - `apps/api/src/main.ts`
 - `packages/orchestrator/src/saga-repository.ts`
+
+User connections and GitHub OAuth:
+
+- `infra/postgres/migrations/002_user_connections.sql`
+- `apps/api/src/github-oauth.ts`
+- `packages/orchestrator/src/connection-repository.ts`
+- `apps/api/src/main.ts`
+- `apps/worker/src/main.ts`
+- `mcp/github/src/main.ts`
+- `mcp/github/src/github-client.ts`
+
+Google Sheets integration:
+
+- `packages/orchestrator/src/google-oauth-client.ts`
+- `mcp/google/src/google-client.ts`
+- `mcp/google/src/main.ts`
+- `mcp/google/test/google-client.test.ts`
+
+LinkedIn integration:
+
+- `packages/orchestrator/src/linkedin-oauth-client.ts`
+- `mcp/linkedin/src/linkedin-client.ts`
+- `mcp/linkedin/src/main.ts`
+- `mcp/linkedin/test/linkedin-client.test.ts`
+- `apps/web/app/page.tsx`
 
 The API files under `apps/api/src/database.ts`, `apps/api/src/saga-repository.ts`, `apps/api/src/saga-state.ts`, `apps/api/src/fallback-plan.ts`, and `apps/api/src/mock-mcp-workflow-executor.ts` are compatibility re-exports from `@cortex/orchestrator`.
 

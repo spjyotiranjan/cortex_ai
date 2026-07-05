@@ -43,6 +43,7 @@ I just finished the core authentication module for CORTEX AI on GitHub. Summariz
 - Redis and BullMQ are execution queues, not the system of record.
 - Every external side effect must have a stable idempotency key.
 - Platform integrations must live behind clear boundaries, preferably MCP-style services.
+- Production platform access must use user-owned connected accounts; process-level tokens are local development only.
 - Workers must be retry-safe, restart-safe, and resumable.
 - Failures should produce recoverable states, not silent partial data loss.
 - Mock integrations come before real OAuth or real platform APIs.

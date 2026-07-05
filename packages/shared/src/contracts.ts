@@ -153,8 +153,30 @@ export const GitHubCommitSchema = z.object({
   sha: z.string().min(7),
   message: z.string().min(1),
   authorName: z.string().min(1),
+  authorLogin: z.string().min(1).nullable().optional(),
   authoredAt: z.string().datetime(),
   url: z.string().url()
+});
+
+export const GitHubRepositoryMetadataSchema = z.object({
+  fullName: z.string().min(1),
+  defaultBranch: z.string().min(1),
+  description: z.string().nullable(),
+  private: z.boolean(),
+  visibility: z.string().min(1),
+  stargazersCount: z.number().int().nonnegative(),
+  forksCount: z.number().int().nonnegative(),
+  openIssuesCount: z.number().int().nonnegative(),
+  pushedAt: z.string().datetime().nullable(),
+  homepageUrl: z.string().url().nullable()
+});
+
+export const GitHubRateLimitSchema = z.object({
+  limit: z.number().int().nonnegative().nullable(),
+  remaining: z.number().int().nonnegative().nullable(),
+  used: z.number().int().nonnegative().nullable(),
+  resetAt: z.string().datetime().nullable(),
+  resource: z.string().nullable()
 });
 
 export const GitHubRecentCommitsResponseSchema = z.object({
@@ -162,7 +184,10 @@ export const GitHubRecentCommitsResponseSchema = z.object({
   branch: z.string().min(1),
   cacheKey: z.string().min(1),
   commits: z.array(GitHubCommitSchema).min(1),
-  summaryHints: z.array(z.string().min(1))
+  summaryHints: z.array(z.string().min(1)),
+  repository: GitHubRepositoryMetadataSchema.optional(),
+  rateLimit: GitHubRateLimitSchema.optional(),
+  source: z.enum(["mock", "github"]).optional()
 });
 
 export const LinkedInFailureModeSchema = z.enum(["none", "rate_limit", "timeout", "auth_required", "terminal"]);
@@ -203,7 +228,9 @@ export const LinkedInPublishPostRequestSchema = z.object({
   idempotencyKey: z.string().min(1),
   draftId: z.string().min(1).optional(),
   postText: z.string().min(1).optional(),
-  visibility: z.enum(["PUBLIC", "CONNECTIONS"]).default("PUBLIC")
+  visibility: z.enum(["PUBLIC", "CONNECTIONS"]).default("PUBLIC"),
+  approved: z.boolean().default(false),
+  authorUrn: z.string().min(1).optional()
 }).refine((request) => request.draftId || request.postText, {
   message: "Either draftId or postText is required.",
   path: ["draftId"]
@@ -218,11 +245,14 @@ export const LinkedInPublishPostResponseSchema = z.object({
   status: z.literal("published"),
   url: z.string().url(),
   createdAt: z.string().datetime(),
-  replayed: z.boolean()
+  replayed: z.boolean(),
+  source: z.enum(["mock", "linkedin"]).optional()
 });
 
 export const GoogleUpsertMilestoneRequestSchema = z.object({
   workflowId: z.string().min(1),
+  spreadsheetId: z.string().min(1).optional(),
+  worksheetName: z.string().min(1).optional(),
   date: z.string().min(1).optional(),
   projectName: z.string().min(1),
   milestone: z.string().min(1),
@@ -249,7 +279,10 @@ export const GoogleUpsertMilestoneResponseSchema = z.object({
   action: z.enum(["inserted", "updated"]),
   rowNumber: z.number().int().positive(),
   range: z.string().min(1),
-  row: GoogleMilestoneRowSchema
+  row: GoogleMilestoneRowSchema,
+  spreadsheetId: z.string().min(1).optional(),
+  url: z.string().url().optional(),
+  source: z.enum(["mock", "google"]).optional()
 });
 
 export type SagaRunStatus = z.infer<typeof SagaRunStatusSchema>;
@@ -267,6 +300,8 @@ export type StepResult = z.infer<typeof StepResultSchema>;
 export type ErrorContract = z.infer<typeof ErrorContractSchema>;
 export type GitHubRecentCommitsRequest = z.infer<typeof GitHubRecentCommitsRequestSchema>;
 export type GitHubCommit = z.infer<typeof GitHubCommitSchema>;
+export type GitHubRepositoryMetadata = z.infer<typeof GitHubRepositoryMetadataSchema>;
+export type GitHubRateLimit = z.infer<typeof GitHubRateLimitSchema>;
 export type GitHubRecentCommitsResponse = z.infer<typeof GitHubRecentCommitsResponseSchema>;
 export type LinkedInFailureMode = z.infer<typeof LinkedInFailureModeSchema>;
 export type MockFailureConfig = z.infer<typeof MockFailureConfigSchema>;

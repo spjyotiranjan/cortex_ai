@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Queue, Worker, type JobsOptions } from "bullmq";
 import type { SagaStepStatus } from "@cortex/shared";
+import type { ConnectionRepository } from "./connection-repository";
 import { MockMcpWorkflowExecutor } from "./mock-mcp-workflow-executor";
 import { SagaRepository, type SagaRunRecord, type SagaStepRecord } from "./saga-repository";
 
@@ -51,6 +52,7 @@ export interface ExecutionWorkerPool {
 
 export interface CreateExecutionWorkerPoolOptions {
   repository: SagaRepository;
+  connectionRepository?: ConnectionRepository;
   queues: ExecutionQueues;
   connection?: RedisConnectionConfig;
   executor?: MockMcpWorkflowExecutor;
@@ -173,7 +175,7 @@ export async function enqueueStepRetry(
 
 export function createExecutionWorkerPool(options: CreateExecutionWorkerPoolOptions): ExecutionWorkerPool {
   const connection = options.connection ?? redisConnectionFromEnv();
-  const executor = options.executor ?? new MockMcpWorkflowExecutor(options.repository);
+  const executor = options.executor ?? new MockMcpWorkflowExecutor(options.repository, undefined, options.connectionRepository);
   const concurrency = options.concurrency ?? Number(process.env.WORKER_CONCURRENCY ?? 4);
   const workers: Worker[] = [
     new Worker<SagaControlJobData>(

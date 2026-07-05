@@ -3,13 +3,12 @@ import {
   DEFAULT_PORTS,
   GoogleUpsertMilestoneRequestSchema,
   SERVICE_NAMES,
-  createHealthResponse,
-  type GoogleMilestoneRow,
-  type GoogleUpsertMilestoneResponse
+  createHealthResponse
 } from "@cortex/shared";
+import { GoogleSheetsMilestoneService, GoogleToolError } from "./google-client";
 
 const server = Fastify({ logger: true });
-const rows = new Map<string, { rowNumber: number; row: GoogleMilestoneRow }>();
+const googleService = new GoogleSheetsMilestoneService();
 
 server.get("/health", async () => createHealthResponse(SERVICE_NAMES.googleMcp));
 
@@ -24,43 +23,23 @@ server.post("/tools/upsert-milestone", async (request, reply) => {
     });
   }
 
-  const existing = rows.get(parsed.data.workflowId);
-  const action = existing ? "updated" : "inserted";
-  const rowNumber = existing?.rowNumber ?? rows.size + 2;
-  const row: GoogleMilestoneRow = {
-    workflowId: parsed.data.workflowId,
-    date: parsed.data.date ?? new Date().toISOString().slice(0, 10),
-    projectName: parsed.data.projectName,
-    milestone: parsed.data.milestone,
-    repoUrl: parsed.data.repoUrl ?? null,
-    githubSummary: parsed.data.githubSummary,
-    linkedinStatus: parsed.data.linkedinStatus,
-    createdBy: parsed.data.createdBy,
-    updatedAt: new Date().toISOString()
-  };
+  try {
+    return await googleService.upsertMilestone(parsed.data, googleCredentialFromHeaders(request.headers));
+  } catch (error) {
+    if (error instanceof GoogleToolError) {
+      return reply.status(error.statusCode).send(error.errorContract);
+    }
 
-  rows.set(parsed.data.workflowId, { rowNumber, row });
-
-  const response: GoogleUpsertMilestoneResponse = {
-    workflowId: parsed.data.workflowId,
-    action,
-    rowNumber,
-    range: `Milestones!A${rowNumber}:I${rowNumber}`,
-    row
-  };
-
-  return response;
+    throw error;
+  }
 });
 
 server.get("/mock/rows", async () => ({
-  rows: Array.from(rows.values()).map((entry) => ({
-    rowNumber: entry.rowNumber,
-    ...entry.row
-  }))
+  rows: googleService.listMockRows()
 }));
 
 server.post("/mock/reset", async () => {
-  rows.clear();
+  googleService.resetMockRows();
 
   return {
     reset: true
@@ -73,3 +52,16 @@ async function start() {
 }
 
 void start();
+
+function googleCredentialFromHeaders(headers: Record<string, string | string[] | undefined>) {
+  const authorization = firstHeader(headers.authorization);
+  const bearerToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  return {
+    accessToken: bearerToken ?? firstHeader(headers["x-cortex-google-token"]),
+    credentialCacheKey: firstHeader(headers["x-cortex-connection-id"])
+  };
+}
+
+function firstHeader(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value[0] : value;
+}

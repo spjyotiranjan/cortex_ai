@@ -1,16 +1,14 @@
-import { createHash } from "node:crypto";
 import Fastify from "fastify";
 import {
   DEFAULT_PORTS,
   GitHubRecentCommitsRequestSchema,
   SERVICE_NAMES,
-  createHealthResponse,
-  type GitHubCommit,
-  type GitHubRecentCommitsResponse
+  createHealthResponse
 } from "@cortex/shared";
+import { GitHubRecentCommitsService, GitHubToolError } from "./github-client";
 
 const server = Fastify({ logger: true });
-const cache = new Map<string, GitHubRecentCommitsResponse>();
+const githubService = new GitHubRecentCommitsService();
 
 server.get("/health", async () => createHealthResponse(SERVICE_NAMES.githubMcp));
 
@@ -25,33 +23,19 @@ server.post("/tools/get-recent-commits", async (request, reply) => {
     });
   }
 
-  const input = parsed.data;
-  const repoUrl = `https://github.com/${input.repoOwner}/${input.repoName}`;
-  const cacheKey = `github:${input.repoOwner}/${input.repoName}:${input.branch}:${input.since ?? "latest"}:${input.runId ?? "mock"}`;
-  const cached = cache.get(cacheKey);
-  if (cached) {
-    return cached;
+  try {
+    return await githubService.getRecentCommits(parsed.data, githubCredentialFromHeaders(request.headers));
+  } catch (error) {
+    if (error instanceof GitHubToolError) {
+      return reply.status(error.statusCode).send(error.errorContract);
+    }
+
+    throw error;
   }
-
-  const commits = buildMockCommits(repoUrl, input.branch, input.since);
-  const response: GitHubRecentCommitsResponse = {
-    repoUrl,
-    branch: input.branch,
-    cacheKey,
-    commits,
-    summaryHints: [
-      "Core authentication module completed.",
-      "Session and credential boundaries were clarified.",
-      "Project is ready for downstream portfolio sync automation."
-    ]
-  };
-
-  cache.set(cacheKey, response);
-  return response;
 });
 
 server.get("/mock/cache", async () => ({
-  entries: Array.from(cache.values())
+  entries: githubService.listCacheEntries()
 }));
 
 async function start() {
@@ -61,24 +45,15 @@ async function start() {
 
 void start();
 
-function buildMockCommits(repoUrl: string, branch: string, since?: string): GitHubCommit[] {
-  const baseTime = since ? new Date(since) : new Date("2026-07-02T10:00:00.000Z");
-  const messages = [
-    "Complete core authentication module",
-    "Add session guard and token validation",
-    "Document auth module integration points"
-  ];
+function githubCredentialFromHeaders(headers: Record<string, string | string[] | undefined>) {
+  const authorization = firstHeader(headers.authorization);
+  const bearerToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  return {
+    accessToken: bearerToken ?? firstHeader(headers["x-cortex-github-token"]),
+    credentialCacheKey: firstHeader(headers["x-cortex-connection-id"])
+  };
+}
 
-  return messages.map((message, index) => {
-    const authoredAt = new Date(baseTime.getTime() + index * 45 * 60 * 1000).toISOString();
-    const sha = createHash("sha1").update(`${repoUrl}:${branch}:${message}`).digest("hex");
-
-    return {
-      sha,
-      message,
-      authorName: "CORTEX AI Mock",
-      authoredAt,
-      url: `${repoUrl}/commit/${sha}`
-    };
-  });
+function firstHeader(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value[0] : value;
 }

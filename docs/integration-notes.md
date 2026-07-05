@@ -12,6 +12,44 @@ Integrations should be built in this order:
 
 This order keeps the reliability layer testable before OAuth and platform approval complexity enters the project.
 
+## User-Owned Connections
+
+CORTEX AI is a multi-user product. Production integrations must use user-owned connected accounts, not a single process-level token.
+
+Local developer tokens are allowed only for smoke testing real adapters before the OAuth foundation exists. They should not be used as the authorization model for real user workflows.
+
+Expected production model:
+
+- Users connect each platform from the simulator or account settings.
+- The API owns OAuth initiation, callback handling, connection status, and revocation.
+- Postgres stores connection metadata such as `user_id`, `platform`, scopes, external account ID, status, and timestamps.
+- Access and refresh tokens are encrypted before storage or stored in a managed secrets vault.
+- Workers resolve credentials by `userId` and platform for each Saga step.
+- Missing, expired, or revoked credentials map to `auth_required` and move the run to `WAITING_FOR_USER`.
+- MCP services receive a scoped credential for the current user request; they should not decide which user's credential to use.
+
+Phase 7.5 implemented GitHub behavior:
+
+- `apps/api` starts GitHub OAuth, handles the callback, exchanges the code, and stores an encrypted access token.
+- `apps/worker` resolves a GitHub token by Saga `userId` before executing the GitHub step.
+- `mcp/github` accepts the current user's token through the request `Authorization` header.
+- `GITHUB_REQUIRE_USER_CONNECTION=true` disables anonymous/env-token fallback for worker execution.
+
+Phase 8 implemented Google behavior:
+
+- `apps/api` starts Google OAuth, handles the callback, exchanges the code, and stores encrypted access/refresh tokens.
+- `apps/worker` resolves a Google token by Saga `userId` before executing the Google Sheets step.
+- Expiring Google access tokens are refreshed by the worker when a refresh token is available.
+- `mcp/google` accepts the current user's token through the request `Authorization` header.
+- `GOOGLE_REQUIRE_USER_CONNECTION=true` disables env-token fallback for worker execution.
+
+Phase 9 implemented LinkedIn behavior:
+
+- `apps/api` starts LinkedIn OAuth, handles the callback, exchanges the code, and stores encrypted access/refresh token material when LinkedIn returns it.
+- `apps/worker` resolves a LinkedIn token by Saga `userId` before executing the publish step, checks for `w_member_social`, and forwards the token plus author URN to the LinkedIn MCP service.
+- `mcp/linkedin` keeps draft generation side-effect free and supports real `POST /rest/posts` publishing only when the request carries `approved: true`.
+- `LINKEDIN_REQUIRE_USER_CONNECTION=true` disables env-token fallback for worker execution.
+
 ## GitHub
 
 Initial capabilities:
@@ -57,6 +95,24 @@ Phase 5 worker path:
 - `github.read` calls the same mock MCP endpoint.
 - The completed GitHub artifact is reused by downstream retries through the persisted step output.
 
+Phase 7 real GitHub path:
+
+- The same `POST /tools/get-recent-commits` endpoint supports `GITHUB_INTEGRATION_MODE=real`.
+- Real mode calls GitHub REST API endpoints for repository metadata and commits.
+- Real mode maps GitHub rate-limit headers into the shared error contract as `GITHUB_RATE_LIMIT` with `failureMode: "retryable"`.
+- Auth and permission failures map to `auth_required`.
+- Missing repositories or invalid inputs map to `validation_failed`.
+- The response includes repository metadata, real commit URLs, summary hints, `source: "github"`, and rate-limit metadata when GitHub returns it.
+- The worker persists the GitHub response as the `recent_commits` artifact exactly as it did in mock mode.
+- When a user GitHub connection exists, the worker forwards that user's token to the GitHub MCP service for the current request.
+
+Local credentials:
+
+- Put `GITHUB_INTEGRATION_MODE=real` and `GITHUB_TOKEN=<token>` in `mcp/github/.env.local`.
+- Public repositories can be read without a token, but unauthenticated GitHub REST calls have low limits.
+- Private repositories require token access to repository contents.
+- This local token path is for developer smoke tests only. The production GitHub path should use a per-user connected GitHub account once Phase 7.5 is implemented.
+
 ## Google Sheets
 
 Initial capability:
@@ -99,6 +155,21 @@ Phase 5 worker path:
 - Google logging waits until LinkedIn has reached a stable status (`published`, retryable, auth-required, failed, or skipped) so the row does not record a premature `pending` value.
 - Retry jobs do not re-run a completed Google step, so the durable artifact remains single-row per workflow.
 
+Phase 8 real Google Sheets path:
+
+- The same `POST /tools/upsert-milestone` endpoint supports `GOOGLE_INTEGRATION_MODE=real`.
+- Real mode requires a spreadsheet ID from the Saga step input or `GOOGLE_SHEETS_SPREADSHEET_ID`.
+- The default worksheet is `Milestones`, configurable with `GOOGLE_SHEETS_WORKSHEET_NAME` or request `worksheetName`.
+- The adapter reads `A:I`, ensures the expected header row exists, searches column A for `workflowId`, updates the matching row, and appends only when no matching row exists.
+- Auth failures map to `auth_required`; rate limits and 5xx responses map to `retryable`; invalid sheet IDs map to `validation_failed`.
+- The worker persists the Google response as the `sheet_row` artifact exactly as it did in mock mode.
+
+Local credentials:
+
+- Put `GOOGLE_INTEGRATION_MODE=real` in `mcp/google/.env.local`.
+- For user workflows, connect Google through the simulator and keep `GOOGLE_REQUIRE_USER_CONNECTION=true` in `apps/worker/.env.local`.
+- `GOOGLE_ACCESS_TOKEN` is allowed only for local adapter smoke tests, not as the product authorization model.
+
 ## LinkedIn
 
 Initial capabilities:
@@ -130,10 +201,19 @@ Phase 5 worker path:
 
 Production behavior:
 
-- Default to draft mode.
-- Require explicit approval before publishing.
+- Default to draft-safe behavior.
+- Require explicit approval before publishing. Missing approval maps to `LINKEDIN_APPROVAL_REQUIRED` with `failureMode: "auth_required"` so the run waits for user action.
 - Store external post ID after successful publish.
+- Map LinkedIn 401/403 responses to `auth_required`, 429 and 5xx responses to `retryable`, and invalid request responses to `validation_failed`.
 - Reconcile ambiguous publish attempts before retrying.
+
+Phase 9 real LinkedIn path:
+
+- Set `LINKEDIN_INTEGRATION_MODE=real` in `mcp/linkedin/.env.local`.
+- Connect LinkedIn through the simulator with `openid profile w_member_social`.
+- Start a workflow for the same `userId`.
+- If the publish step requires approval, click `Approve publish` in the simulator retry timeline.
+- The approved retry calls `POST /rest/posts` through the MCP service and persists a `linkedin_post` artifact.
 
 ## OAuth and Secrets
 
@@ -141,10 +221,18 @@ Do not commit real tokens.
 
 Expected secret categories:
 
-- GitHub app or personal access token for development.
+- GitHub app or personal access token for local development only.
 - Google OAuth client credentials.
 - LinkedIn OAuth client credentials.
 - Session/JWT secret for the local app.
+
+Expected user-secret categories:
+
+- GitHub per-user access tokens.
+- Google per-user access and refresh tokens.
+- LinkedIn per-user access and refresh tokens where supported.
+
+User tokens must be encrypted at rest or delegated to a managed secrets vault. They should be referenced by connection IDs in application data rather than copied into Saga payloads or logs.
 
 ## Mock Mode
 

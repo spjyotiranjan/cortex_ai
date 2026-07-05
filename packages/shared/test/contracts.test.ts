@@ -69,13 +69,13 @@ describe("contract schemas", () => {
       }).success
     ).toBe(false);
 
-    expect(
-      LinkedInPublishPostRequestSchema.safeParse({
-        runId: "run_123",
-        idempotencyKey: "run:run_123:step:publish_linkedin_post:action:publish_post",
-        draftId: "draft_run_123"
-      }).success
-    ).toBe(true);
+    const validPublish = LinkedInPublishPostRequestSchema.safeParse({
+      runId: "run_123",
+      idempotencyKey: "run:run_123:step:publish_linkedin_post:action:publish_post",
+      draftId: "draft_run_123"
+    });
+    expect(validPublish.success).toBe(true);
+    expect(validPublish.data?.approved).toBe(false);
   });
 
   it("accepts Phase 6 LinkedIn failure simulation requests", () => {

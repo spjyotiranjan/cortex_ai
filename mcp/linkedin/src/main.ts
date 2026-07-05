@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import Fastify from "fastify";
 import {
   DEFAULT_PORTS,
@@ -6,22 +5,12 @@ import {
   LinkedInPublishPostRequestSchema,
   MockFailureConfigSchema,
   SERVICE_NAMES,
-  createHealthResponse,
-  type ErrorContract,
-  type LinkedInDraftPostResponse,
-  type LinkedInFailureMode,
-  type LinkedInPublishPostResponse,
-  type MockFailureConfig
+  createHealthResponse
 } from "@cortex/shared";
+import { LinkedInPostService, LinkedInToolError } from "./linkedin-client";
 
 const server = Fastify({ logger: true });
-const drafts = new Map<string, LinkedInDraftPostResponse>();
-const publishedPosts = new Map<string, LinkedInPublishPostResponse>();
-let failureConfig: MockFailureConfig = {
-  mode: "none",
-  enabled: false,
-  failNextOnly: false
-};
+const linkedInService = new LinkedInPostService();
 
 server.get("/health", async () => createHealthResponse(SERVICE_NAMES.linkedinMcp));
 
@@ -36,19 +25,7 @@ server.post("/tools/draft-post", async (request, reply) => {
     });
   }
 
-  const input = parsed.data;
-  const draftId = `draft_${createHash("sha1").update(`${input.runId}:${input.summary}`).digest("hex").slice(0, 12)}`;
-  const response: LinkedInDraftPostResponse = {
-    draftId,
-    runId: input.runId,
-    postText: formatPostText(input.summary, input.repoUrl),
-    visibility: input.visibility,
-    status: "draft",
-    createdAt: new Date().toISOString()
-  };
-
-  drafts.set(draftId, response);
-  return response;
+  return linkedInService.draftPost(parsed.data);
 });
 
 server.post("/tools/publish-post", async (request, reply) => {
@@ -62,48 +39,18 @@ server.post("/tools/publish-post", async (request, reply) => {
     });
   }
 
-  const simulatedFailure = consumeFailure();
-  if (simulatedFailure) {
-    return reply.status(statusCodeForFailure(simulatedFailure.failureMode)).send(simulatedFailure);
+  try {
+    return await linkedInService.publishPost(parsed.data, linkedInCredentialFromHeaders(request.headers));
+  } catch (error) {
+    if (error instanceof LinkedInToolError) {
+      return reply.status(error.statusCode).send(error.errorContract);
+    }
+
+    throw error;
   }
-
-  const existing = publishedPosts.get(parsed.data.idempotencyKey);
-  if (existing) {
-    return {
-      ...existing,
-      replayed: true
-    };
-  }
-
-  const draft = parsed.data.draftId ? drafts.get(parsed.data.draftId) : undefined;
-  if (parsed.data.draftId && !draft && !parsed.data.postText) {
-    return reply.status(404).send({
-      code: "LINKEDIN_DRAFT_NOT_FOUND",
-      failureMode: "validation_failed",
-      message: `LinkedIn draft not found: ${parsed.data.draftId}`,
-      raw: {}
-    });
-  }
-
-  const postText = parsed.data.postText ?? draft?.postText ?? "";
-  const postId = `mock_post_${createHash("sha1").update(parsed.data.idempotencyKey).digest("hex").slice(0, 12)}`;
-  const response: LinkedInPublishPostResponse = {
-    postId,
-    runId: parsed.data.runId,
-    idempotencyKey: parsed.data.idempotencyKey,
-    postText,
-    visibility: parsed.data.visibility,
-    status: "published",
-    url: `https://www.linkedin.com/feed/update/${postId}`,
-    createdAt: new Date().toISOString(),
-    replayed: false
-  };
-
-  publishedPosts.set(parsed.data.idempotencyKey, response);
-  return response;
 });
 
-server.get("/mock/failures", async () => failureConfig);
+server.get("/mock/failures", async () => linkedInService.getFailureConfig());
 
 server.post("/mock/failures", async (request, reply) => {
   const parsed = MockFailureConfigSchema.safeParse(request.body);
@@ -116,18 +63,11 @@ server.post("/mock/failures", async (request, reply) => {
     });
   }
 
-  failureConfig = parsed.data;
-  return failureConfig;
+  return linkedInService.setFailureConfig(parsed.data);
 });
 
 server.post("/mock/reset", async () => {
-  drafts.clear();
-  publishedPosts.clear();
-  failureConfig = {
-    mode: "none",
-    enabled: false,
-    failNextOnly: false
-  };
+  linkedInService.resetMockState();
 
   return {
     reset: true
@@ -141,78 +81,16 @@ async function start() {
 
 void start();
 
-function formatPostText(summary: string, repoUrl?: string) {
-  const repoLine = repoUrl ? `\n\nRepository: ${repoUrl}` : "";
-  return `${summary}\n\nBuilding CORTEX AI one reliable workflow at a time.${repoLine}`;
-}
-
-function consumeFailure(): ErrorContract | null {
-  if (!failureConfig.enabled || failureConfig.mode === "none") {
-    return null;
-  }
-
-  const mode = failureConfig.mode;
-  if (failureConfig.failNextOnly) {
-    failureConfig = {
-      ...failureConfig,
-      enabled: false,
-      mode: "none"
-    };
-  }
-
-  return errorForMode(mode);
-}
-
-function errorForMode(mode: Exclude<LinkedInFailureMode, "none">): ErrorContract {
-  if (mode === "rate_limit") {
-    return {
-      code: "LINKEDIN_RATE_LIMIT",
-      failureMode: "retryable",
-      message: "LinkedIn rate limit reached.",
-      retryAfterMs: 120000,
-      raw: { mock: true }
-    };
-  }
-
-  if (mode === "timeout") {
-    return {
-      code: "LINKEDIN_TIMEOUT",
-      failureMode: "retryable",
-      message: "LinkedIn mock publish timed out.",
-      retryAfterMs: 30000,
-      raw: { mock: true }
-    };
-  }
-
-  if (mode === "auth_required") {
-    return {
-      code: "LINKEDIN_AUTH_REQUIRED",
-      failureMode: "auth_required",
-      message: "LinkedIn authorization is required.",
-      raw: { mock: true }
-    };
-  }
-
+function linkedInCredentialFromHeaders(headers: Record<string, string | string[] | undefined>) {
+  const authorization = firstHeader(headers.authorization);
+  const bearerToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
   return {
-    code: "LINKEDIN_TERMINAL_FAILURE",
-    failureMode: "terminal",
-    message: "LinkedIn mock publish failed terminally.",
-    raw: { mock: true }
+    accessToken: bearerToken ?? firstHeader(headers["x-cortex-linkedin-token"]),
+    authorUrn: firstHeader(headers["x-cortex-linkedin-author-urn"]),
+    credentialCacheKey: firstHeader(headers["x-cortex-connection-id"])
   };
 }
 
-function statusCodeForFailure(failureMode: ErrorContract["failureMode"]) {
-  if (failureMode === "retryable") {
-    return 429;
-  }
-
-  if (failureMode === "auth_required") {
-    return 401;
-  }
-
-  if (failureMode === "validation_failed") {
-    return 400;
-  }
-
-  return 500;
+function firstHeader(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value[0] : value;
 }

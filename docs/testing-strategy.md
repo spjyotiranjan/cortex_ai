@@ -41,7 +41,11 @@ Cover:
 - API creates a run and stores plan.
 - API enqueues worker jobs.
 - Worker completes GitHub mock step.
+- GitHub real adapter maps repository metadata, commit responses, auth failures, and rate limits without making live network calls.
+- Google real adapter maps worksheet reads, row updates, auth failures, and duplicate-prevention behavior without making live network calls.
+- LinkedIn real adapter maps approval-required, auth, rate-limit, validation, and successful publish responses without making live network calls.
 - Worker handles LinkedIn mock rate limit.
+- Worker handles LinkedIn connection-required and approval-required states without publishing.
 - Google mock upsert avoids duplicate rows.
 - Dead-letter metadata is persisted after max retry attempts.
 
@@ -72,6 +76,8 @@ Cover:
 - Retry timeline updates.
 - Failure toggles call the API.
 - Payload inspector displays selected step data.
+- LinkedIn connection row starts OAuth and reflects callback state.
+- Approval-required LinkedIn steps show an approve action and call `POST /runs/:runId/steps/:stepId/approve`.
 - Mobile and desktop layouts do not overlap.
 
 Phase 6 implementation note:
@@ -95,8 +101,11 @@ Fixtures:
 
 - Start services locally.
 - Submit flagship command.
+- Switch `mcp/github` to real mode and confirm a public or token-accessible repo produces real commit data.
 - Simulate LinkedIn timeout.
 - Simulate LinkedIn auth error.
+- Connect LinkedIn in real mode and confirm an unapproved publish enters `WAITING_FOR_AUTH`.
+- Approve the LinkedIn publish from the simulator and confirm the step is re-queued.
 - Retry after restoring LinkedIn.
 - Refresh browser during run.
 - Restart worker during retry wait.

@@ -276,6 +276,32 @@ export class SagaRepository {
     });
   }
 
+  async patchStepInput(runId: string, stepId: string, patch: JsonRecord) {
+    return this.db.transaction(async (client) => {
+      const current = await selectStepForUpdate(client, runId, stepId);
+      const nextInput = {
+        ...current.input,
+        ...patch
+      };
+      const result = await client.query<SagaStepRow>(
+        `
+          UPDATE saga_steps
+          SET input = $3::jsonb
+          WHERE run_id = $1 AND id = $2
+          RETURNING *
+        `,
+        [runId, stepId, nextInput]
+      );
+
+      await appendEvent(client, "step.input_updated", runId, stepId, {
+        patch,
+        updatedKeys: Object.keys(patch)
+      });
+
+      return mapStep(result.rows[0]);
+    });
+  }
+
   async completeWithMockExecution(runId: string) {
     return this.db.transaction(async (client) => {
       const run = await selectRunForUpdate(client, runId);

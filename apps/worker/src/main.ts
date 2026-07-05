@@ -2,6 +2,7 @@ import Fastify from "fastify";
 import { DEFAULT_PORTS, SERVICE_NAMES, createHealthResponse } from "@cortex/shared";
 import {
   EXECUTION_QUEUE_NAMES,
+  ConnectionRepository,
   SagaRepository,
   closeExecutionQueues,
   createDatabase,
@@ -16,10 +17,12 @@ import {
 const server = Fastify({ logger: true });
 const database = createDatabase();
 const repository = new SagaRepository(database);
+const connectionRepository = new ConnectionRepository(database);
 const connection = redisConnectionFromEnv();
 const queues = createExecutionQueues(connection);
 const workerPool = createExecutionWorkerPool({
   repository,
+  connectionRepository,
   queues,
   connection
 });

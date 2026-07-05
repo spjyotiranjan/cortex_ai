@@ -14,6 +14,9 @@ import {
   type SagaRunStatus,
   type SagaStepStatus
 } from "@cortex/shared";
+import { ConnectionRepository } from "./connection-repository";
+import { GoogleOAuthClient, GoogleOAuthError } from "./google-oauth-client";
+import { LinkedInOAuthClient, LinkedInOAuthError } from "./linkedin-oauth-client";
 import { SagaRepository, type SagaRunRecord, type SagaStepRecord } from "./saga-repository";
 
 type JsonRecord = Record<string, JsonValue>;
@@ -40,7 +43,10 @@ export class MockMcpExecutionStateError extends Error {}
 export class MockMcpWorkflowExecutor {
   constructor(
     private readonly sagaRepository: SagaRepository,
-    private readonly urls: MockMcpServiceUrls = mockMcpUrlsFromEnv()
+    private readonly urls: MockMcpServiceUrls = mockMcpUrlsFromEnv(),
+    private readonly connectionRepository?: ConnectionRepository,
+    private readonly googleOAuthClient: GoogleOAuthClient = new GoogleOAuthClient(),
+    private readonly linkedInOAuthClient: LinkedInOAuthClient = new LinkedInOAuthClient()
   ) {}
 
   async execute(runId: string) {
@@ -152,10 +158,17 @@ export class MockMcpWorkflowExecutor {
         request.since = since;
       }
 
+      const credential = await this.resolveGitHubCredential(run.userId);
       const response = await postJson<GitHubRecentCommitsResponse>(
         `${this.urls.github}/tools/get-recent-commits`,
         request,
-        (body) => GitHubRecentCommitsResponseSchema.parse(body)
+        (body) => GitHubRecentCommitsResponseSchema.parse(body),
+        credential
+          ? {
+              Authorization: `Bearer ${credential.accessToken}`,
+              "X-Cortex-Connection-Id": credential.connection.id
+            }
+          : undefined
       );
 
       const output = toJsonRecord(response);
@@ -176,6 +189,24 @@ export class MockMcpWorkflowExecutor {
       await this.completeFailedStep(runId, runningStep, toMcpError(error));
       return null;
     }
+  }
+
+  private async resolveGitHubCredential(userId: string) {
+    const credential = await this.connectionRepository?.getAccessTokenForUser(userId, "github");
+    if (credential) {
+      return credential;
+    }
+
+    if (process.env.GITHUB_REQUIRE_USER_CONNECTION === "true") {
+      throw new McpToolError({
+        code: "GITHUB_CONNECTION_REQUIRED",
+        failureMode: "auth_required",
+        message: "Connect a GitHub account before fetching repository data.",
+        raw: { platform: "github", userId }
+      });
+    }
+
+    return null;
   }
 
   private async executeSummaryStep(
@@ -243,12 +274,31 @@ export class MockMcpWorkflowExecutor {
 
       await this.recordLinkedInDraft(runId, runningStep, draft);
 
-      const published = await postJson(`${this.urls.linkedin}/tools/publish-post`, {
+      const credential = await this.resolveLinkedInCredential(run.userId);
+      const authorUrn = credential ? linkedInAuthorUrn(credential.connection.externalAccountId) : undefined;
+      const publishPayload: JsonRecord = {
         runId,
         idempotencyKey: runningStep.idempotencyKey,
         draftId: draft.draftId,
-        visibility: draft.visibility
-      }, (body) => LinkedInPublishPostResponseSchema.parse(body));
+        visibility: draft.visibility,
+        approved: getBoolean(runningStep.input.approved, false)
+      };
+      if (authorUrn) {
+        publishPayload.authorUrn = authorUrn;
+      }
+
+      const published = await postJson<LinkedInPublishPostResponse>(
+        `${this.urls.linkedin}/tools/publish-post`,
+        publishPayload,
+        (body) => LinkedInPublishPostResponseSchema.parse(body),
+        credential
+          ? {
+              Authorization: `Bearer ${credential.accessToken}`,
+              "X-Cortex-Connection-Id": credential.connection.id,
+              "X-Cortex-LinkedIn-Author-Urn": linkedInAuthorUrn(credential.connection.externalAccountId)
+            }
+          : undefined
+      );
 
       const output = {
         ...toJsonRecord(published),
@@ -293,7 +343,8 @@ export class MockMcpWorkflowExecutor {
     }
 
     try {
-      const response = await postJson(`${this.urls.google}/tools/upsert-milestone`, {
+      const credential = await this.resolveGoogleCredential(run.userId);
+      const request: JsonRecord = {
         workflowId: optionalString(runningStep.input.workflowId) ?? runId,
         projectName: optionalString(runningStep.input.projectName) ?? "CORTEX AI",
         milestone: optionalString(runningStep.input.milestone) ?? "Core authentication module complete",
@@ -301,7 +352,29 @@ export class MockMcpWorkflowExecutor {
         githubSummary: summary.summary,
         linkedinStatus,
         createdBy: run.userId
-      }, (body) => GoogleUpsertMilestoneResponseSchema.parse(body));
+      };
+      const spreadsheetId =
+        optionalString(runningStep.input.spreadsheetId) ?? optionalString(run.context.spreadsheetId);
+      const worksheetName =
+        optionalString(runningStep.input.worksheetName) ?? optionalString(run.context.worksheetName);
+      if (spreadsheetId) {
+        request.spreadsheetId = spreadsheetId;
+      }
+      if (worksheetName) {
+        request.worksheetName = worksheetName;
+      }
+
+      const response = await postJson(
+        `${this.urls.google}/tools/upsert-milestone`,
+        request,
+        (body) => GoogleUpsertMilestoneResponseSchema.parse(body),
+        credential
+          ? {
+              Authorization: `Bearer ${credential.accessToken}`,
+              "X-Cortex-Connection-Id": credential.connection.id
+            }
+          : undefined
+      );
 
       const output = toJsonRecord(response);
       await this.sagaRepository.recordPlatformArtifact({
@@ -332,6 +405,134 @@ export class MockMcpWorkflowExecutor {
       idempotencyKey: step.idempotencyKey,
       payload: toJsonRecord(draft)
     });
+  }
+
+  private async resolveLinkedInCredential(userId: string) {
+    const credential = await this.connectionRepository?.getOAuthTokensForUser(userId, "linkedin");
+    if (credential) {
+      if (shouldRefreshToken(credential.connection.tokenExpiresAt) && !credential.refreshToken) {
+        await this.connectionRepository?.markConnectionStatus(credential.connection.id, "expired", userId);
+        throw new McpToolError({
+          code: "LINKEDIN_CONNECTION_EXPIRED",
+          failureMode: "auth_required",
+          message: "Reconnect LinkedIn before publishing.",
+          raw: { platform: "linkedin", userId }
+        });
+      }
+
+      if (shouldRefreshToken(credential.connection.tokenExpiresAt) && credential.refreshToken) {
+        try {
+          const refreshed = await this.linkedInOAuthClient.refreshAccessToken(credential.refreshToken);
+          const updatedConnection = await this.connectionRepository?.updateConnectionTokens(credential.connection.id, {
+            accessToken: refreshed.accessToken,
+            refreshToken: refreshed.refreshToken,
+            scopes: refreshed.scopes.length > 0 ? refreshed.scopes : credential.connection.scopes,
+            tokenExpiresAt: refreshed.tokenExpiresAt,
+            metadata: {
+              ...credential.connection.metadata,
+              tokenType: refreshed.tokenType,
+              refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt?.toISOString() ?? null
+            }
+          });
+
+          const connection = updatedConnection ?? credential.connection;
+          ensureLinkedInPublishScope(connection.scopes, userId);
+          return {
+            connection,
+            accessToken: refreshed.accessToken,
+            refreshToken: refreshed.refreshToken
+          };
+        } catch (error) {
+          if (error instanceof LinkedInOAuthError) {
+            await this.connectionRepository?.markConnectionStatus(credential.connection.id, "expired", userId);
+            throw new McpToolError({
+              code: "LINKEDIN_CONNECTION_REFRESH_FAILED",
+              failureMode: "auth_required",
+              message: "Reconnect LinkedIn before publishing.",
+              raw: { platform: "linkedin", userId, error: error.message }
+            });
+          }
+
+          throw error;
+        }
+      }
+
+      ensureLinkedInPublishScope(credential.connection.scopes, userId);
+
+      return credential;
+    }
+
+    if (process.env.LINKEDIN_REQUIRE_USER_CONNECTION === "true") {
+      throw new McpToolError({
+        code: "LINKEDIN_CONNECTION_REQUIRED",
+        failureMode: "auth_required",
+        message: "Connect a LinkedIn account before publishing.",
+        raw: { platform: "linkedin", userId }
+      });
+    }
+
+    return null;
+  }
+
+  private async resolveGoogleCredential(userId: string) {
+    const credential = await this.connectionRepository?.getOAuthTokensForUser(userId, "google");
+    if (credential) {
+      if (shouldRefreshToken(credential.connection.tokenExpiresAt) && !credential.refreshToken) {
+        await this.connectionRepository?.markConnectionStatus(credential.connection.id, "expired", userId);
+        throw new McpToolError({
+          code: "GOOGLE_CONNECTION_EXPIRED",
+          failureMode: "auth_required",
+          message: "Reconnect Google Sheets before logging milestones.",
+          raw: { platform: "google", userId }
+        });
+      }
+
+      if (shouldRefreshToken(credential.connection.tokenExpiresAt) && credential.refreshToken) {
+        try {
+          const refreshed = await this.googleOAuthClient.refreshAccessToken(credential.refreshToken);
+          const updatedConnection = await this.connectionRepository?.updateConnectionTokens(credential.connection.id, {
+            accessToken: refreshed.accessToken,
+            refreshToken: refreshed.refreshToken,
+            scopes: refreshed.scopes.length > 0 ? refreshed.scopes : credential.connection.scopes,
+            tokenExpiresAt: refreshed.tokenExpiresAt,
+            metadata: {
+              ...credential.connection.metadata,
+              tokenType: refreshed.tokenType
+            }
+          });
+
+          return {
+            connection: updatedConnection ?? credential.connection,
+            accessToken: refreshed.accessToken
+          };
+        } catch (error) {
+          if (error instanceof GoogleOAuthError) {
+            await this.connectionRepository?.markConnectionStatus(credential.connection.id, "expired", userId);
+            throw new McpToolError({
+              code: "GOOGLE_CONNECTION_REFRESH_FAILED",
+              failureMode: "auth_required",
+              message: "Reconnect Google Sheets before logging milestones.",
+              raw: { platform: "google", userId, error: error.message }
+            });
+          }
+
+          throw error;
+        }
+      }
+
+      return credential;
+    }
+
+    if (process.env.GOOGLE_REQUIRE_USER_CONNECTION === "true") {
+      throw new McpToolError({
+        code: "GOOGLE_CONNECTION_REQUIRED",
+        failureMode: "auth_required",
+        message: "Connect a Google account before logging milestones.",
+        raw: { platform: "google", userId }
+      });
+    }
+
+    return null;
   }
 
   private async startStep(runId: string, step: SagaStepRecord) {
@@ -555,17 +756,58 @@ function optionalString(value: JsonValue | undefined) {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+function getBoolean(value: JsonValue | undefined, fallback: boolean) {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function shouldRefreshToken(tokenExpiresAt: string | null) {
+  if (!tokenExpiresAt) {
+    return false;
+  }
+
+  return new Date(tokenExpiresAt).getTime() <= Date.now() + 60_000;
+}
+
 function getVisibility(value: JsonValue | undefined) {
   return value === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC";
 }
 
-async function postJson<T>(url: string, payload: JsonRecord, parse: (body: unknown) => T): Promise<T> {
+function linkedInAuthorUrn(externalAccountId: string) {
+  return externalAccountId.startsWith("urn:li:person:")
+    ? externalAccountId
+    : `urn:li:person:${externalAccountId}`;
+}
+
+function ensureLinkedInPublishScope(scopes: string[], userId: string) {
+  if (scopes.includes("w_member_social")) {
+    return;
+  }
+
+  throw new McpToolError({
+    code: "LINKEDIN_SCOPE_REQUIRED",
+    failureMode: "auth_required",
+    message: "Reconnect LinkedIn with w_member_social permission before publishing.",
+    raw: {
+      platform: "linkedin",
+      userId,
+      scopes
+    }
+  });
+}
+
+async function postJson<T>(
+  url: string,
+  payload: JsonRecord,
+  parse: (body: unknown) => T,
+  extraHeaders: Record<string, string> = {}
+): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, {
       method: "POST",
       headers: {
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        ...extraHeaders
       },
       body: JSON.stringify(payload)
     });
@@ -637,7 +879,7 @@ function toMcpError(error: unknown): ErrorContract {
   }
 
   return {
-      code: "MOCK_MCP_WORKFLOW_EXECUTION_FAILED",
+    code: "MOCK_MCP_WORKFLOW_EXECUTION_FAILED",
     failureMode: "terminal",
     message: error instanceof Error ? error.message : "Mock MCP workflow execution failed.",
     raw: {}

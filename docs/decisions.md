@@ -198,3 +198,93 @@ Consequences:
 - The API reads event cursors without marking outbox rows as published.
 - Future live-event hardening can replace polling with database notifications or a dedicated publisher without changing the simulator contract.
 - Failure simulation goes through the API boundary via `/simulate/failure`, keeping MCP mock internals hidden from the web app.
+
+## 2026-07-05: Use Token-Based GitHub REST Integration for Phase 7
+
+Decision:
+
+Phase 7 uses the GitHub REST API from `mcp/github` when `GITHUB_INTEGRATION_MODE=real` is set. The service accepts a local `GITHUB_TOKEN` for private repositories and higher REST limits, while mock mode remains the default.
+
+Reason:
+
+The Phase 7 requirement is read-only repository metadata and recent commit fetches. A token-based REST adapter is enough to prove the real GitHub path through the existing Saga and worker flow without introducing OAuth session management before Google and LinkedIn real integrations exist.
+
+Consequences:
+
+- The worker and API continue calling the same GitHub MCP endpoint.
+- Real GitHub errors are normalized into the shared error contract.
+- GitHub rate-limit headers are surfaced in the MCP response or retryable error payload.
+- Full GitHub OAuth can be introduced later without changing Saga step semantics.
+
+## 2026-07-05: Production Integrations Require User-Owned Connections
+
+Decision:
+
+CORTEX AI will use per-user connected accounts for production GitHub, Google, and LinkedIn workflows. Process-level environment tokens such as `GITHUB_TOKEN` are allowed only for local development and adapter smoke tests.
+
+Reason:
+
+The product is multi-user. A single server token cannot represent each user's repositories, Sheets, LinkedIn profile, permissions, consent, revocation, or audit trail. Worker execution must act with the current user's authorized connection.
+
+Consequences:
+
+- A User Connections/OAuth foundation is required before production real-platform workflows.
+- Connection metadata should live in Postgres and token material should be encrypted or stored in a managed secrets vault.
+- Workers should resolve credentials by `userId` and platform before calling MCP services.
+- MCP services should receive scoped credentials for the current request rather than owning global user selection.
+- Missing or expired connections should move affected steps to `WAITING_FOR_AUTH` or the run to `WAITING_FOR_USER`.
+
+## 2026-07-05: Resolve GitHub Credentials by User Before Worker Execution
+
+Decision:
+
+Phase 7.5 implements GitHub user connections with API-owned OAuth, encrypted token storage, and worker-side credential resolution by Saga `userId`. The worker forwards the resolved user token to `mcp/github` on the current request.
+
+Reason:
+
+The orchestrator owns user identity and Saga state. MCP services should remain narrow platform boundaries and should not choose which user's credentials to use. Passing scoped credentials per request keeps platform adapters replaceable and keeps authorization decisions in the application layer.
+
+Consequences:
+
+- `apps/api` owns GitHub OAuth start/callback and connection management.
+- `user_connections` stores connection metadata and encrypted token material.
+- `apps/worker` must have `CONNECTION_TOKEN_ENCRYPTION_KEY` to decrypt user tokens.
+- `mcp/github` accepts request-scoped GitHub credentials through `Authorization`.
+- `GITHUB_REQUIRE_USER_CONNECTION=true` should be used in production-like runs to prevent process-token or anonymous fallback.
+
+## 2026-07-05: Upsert Google Sheets Rows with User-Owned Credentials
+
+Decision:
+
+Phase 8 implements real Google Sheets writes through `mcp/google`, with API-owned Google OAuth, encrypted access/refresh token storage, worker-side credential resolution, and request-scoped credential forwarding to the Google MCP service.
+
+Reason:
+
+Google Sheets writes are external side effects and must represent the current user's authorized account. Retry safety also requires lookup by stable `workflow_id` before writing, so the real adapter must preserve the same idempotency behavior proven by the mock service.
+
+Consequences:
+
+- `apps/api` owns Google OAuth start/callback and stores Google connection metadata in `user_connections`.
+- `apps/worker` must have `CONNECTION_TOKEN_ENCRYPTION_KEY` and Google OAuth client credentials to refresh expiring access tokens.
+- `mcp/google` accepts request-scoped Google credentials through `Authorization`.
+- Real Google Sheets mode reads the configured worksheet, updates an existing `workflow_id` row, and appends only when no row exists.
+- `GOOGLE_REQUIRE_USER_CONNECTION=true` should be used in production-like runs to prevent process-token fallback.
+
+## 2026-07-05: Gate Real LinkedIn Publishing with User Approval
+
+Decision:
+
+Phase 9 implements LinkedIn OAuth and real LinkedIn publishing through `mcp/linkedin`, but real publish calls require both a user-owned LinkedIn connection and an explicit Saga step approval flag.
+
+Reason:
+
+LinkedIn posting is a public professional side effect. A connected account proves authorization, but it is not the same as approving a specific post. The system should safely generate drafts and only publish after the user approves the exact workflow step.
+
+Consequences:
+
+- `apps/api` owns LinkedIn OAuth start/callback and stores LinkedIn connection metadata in `user_connections`.
+- `apps/worker` resolves LinkedIn credentials by Saga `userId`, checks for `w_member_social`, and forwards the token plus author URN to `mcp/linkedin`.
+- `mcp/linkedin` defaults to mock mode and supports real `POST /rest/posts` only when `LINKEDIN_INTEGRATION_MODE=real`.
+- Missing approval maps to `LINKEDIN_APPROVAL_REQUIRED` with `failureMode: "auth_required"` so the run enters `WAITING_FOR_USER`.
+- `POST /runs/:runId/steps/:stepId/approve` persists approval and queues the approved retry.
+- `LINKEDIN_REQUIRE_USER_CONNECTION=true` should be used in production-like runs to prevent process-token fallback.

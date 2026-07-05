@@ -353,6 +353,227 @@ Expected outcome:
 - The event log receives outbox events from the API stream.
 - The retry timeline shows the LinkedIn retry state and allows manual retry.
 
+## Phase 7 Real GitHub Integration
+
+GitHub remains behind the MCP boundary. Mock mode is still the default, so local development works without credentials.
+
+The `GITHUB_TOKEN` path below is for local developer smoke tests only. CORTEX AI is a multi-user app; production users should connect their own GitHub accounts through the future User Connections/OAuth flow.
+
+Put local GitHub settings in:
+
+```text
+mcp/github/.env.local
+```
+
+For a public repository, real mode can work without a token but is heavily rate-limited. For private repositories or normal development, use a fine-grained personal access token:
+
+```text
+GITHUB_INTEGRATION_MODE=real
+GITHUB_TOKEN=github_pat_your_token_here
+GITHUB_COMMIT_LIMIT=5
+```
+
+Optional settings:
+
+```text
+GITHUB_API_BASE_URL=https://api.github.com
+GITHUB_API_VERSION=2022-11-28
+GITHUB_USER_AGENT=cortex-ai-local
+```
+
+Restart `mcp/github` after changing the env file. If you use root `npm run dev`, stop it and start it again so `scripts/run-with-env.mjs` reloads `mcp/github/.env.local`.
+
+Smoke-test the real GitHub MCP endpoint:
+
+```bash
+curl -X POST http://localhost:5101/tools/get-recent-commits \
+  -H "Content-Type: application/json" \
+  -d "{\"repoOwner\":\"<owner>\",\"repoName\":\"<repo>\",\"branch\":\"main\",\"runId\":\"run_github_real_smoke\"}"
+```
+
+Expected real-mode response:
+
+- `source` is `github`.
+- `repository.fullName` matches `<owner>/<repo>`.
+- `commits` contains real recent commits with GitHub commit URLs.
+- `rateLimit` contains GitHub REST API rate-limit metadata when GitHub returns those headers.
+
+To run the full worker path with real GitHub data, set the simulator or `POST /commands` context to the same `repoOwner`, `repoName`, and `branch`. The `fetch_github_context` step stores the real GitHub response as the durable `recent_commits` artifact, and downstream retries reuse that completed step output.
+
+## Phase 7.5 GitHub User Connections
+
+Phase 7.5 lets a user connect their own GitHub account. The simulator uses this user-owned connection for the GitHub read step when the worker executes a Saga for that `userId`.
+
+Create a GitHub OAuth App:
+
+1. Open GitHub settings.
+2. Go to Developer settings.
+3. Go to OAuth Apps.
+4. Create a new OAuth App.
+5. Set Homepage URL to `http://localhost:3000`.
+6. Set Authorization callback URL to `http://localhost:4000/connections/github/oauth/callback`.
+
+Generate a token encryption key:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+Put these values in `apps/api/.env.local`:
+
+```text
+CONNECTION_TOKEN_ENCRYPTION_KEY=<generated_base64_key>
+GITHUB_OAUTH_CLIENT_ID=<github_oauth_app_client_id>
+GITHUB_OAUTH_CLIENT_SECRET=<github_oauth_app_client_secret>
+GITHUB_OAUTH_CALLBACK_URL=http://localhost:4000/connections/github/oauth/callback
+GITHUB_OAUTH_SCOPES=repo read:user
+WEB_URL=http://localhost:3000
+CONNECTION_ALLOWED_REDIRECT_ORIGINS=http://localhost:3000
+```
+
+Put the same encryption key in `apps/worker/.env.local`:
+
+```text
+CONNECTION_TOKEN_ENCRYPTION_KEY=<generated_base64_key>
+GITHUB_REQUIRE_USER_CONNECTION=true
+```
+
+Set GitHub MCP real mode in `mcp/github/.env.local`:
+
+```text
+GITHUB_INTEGRATION_MODE=real
+```
+
+Run migrations:
+
+```bash
+npm run db:migrate
+```
+
+Restart `npm run dev`, open `http://localhost:3000`, enter the same `User ID` you want to use for the run, and click `Connect GitHub`.
+
+After GitHub redirects back:
+
+- The simulator shows the connected GitHub username.
+- `POST /commands` for that same `userId` will let the worker resolve the GitHub token.
+- `mcp/github` receives the user's token on the current request.
+- If `GITHUB_REQUIRE_USER_CONNECTION=true` and no GitHub connection exists, the GitHub step enters `WAITING_FOR_AUTH` and the run becomes `WAITING_FOR_USER`.
+
+## Phase 8 Google Sheets User Connections
+
+Phase 8 lets a user connect Google and upsert milestone rows into a real spreadsheet.
+
+Create a Google OAuth client in Google Cloud Console:
+
+1. Create or select a Google Cloud project.
+2. Enable the Google Sheets API.
+3. Configure the OAuth consent screen for local testing.
+4. Create an OAuth client ID for a web application.
+5. Add authorized JavaScript origin `http://localhost:3000`.
+6. Add authorized redirect URI `http://localhost:4000/connections/google/oauth/callback`.
+
+Make sure the target spreadsheet is shared with the connected Google account. Use the spreadsheet ID from the URL:
+
+```text
+https://docs.google.com/spreadsheets/d/<spreadsheetId>/edit
+```
+
+Put these values in `apps/api/.env.local`:
+
+```text
+CONNECTION_TOKEN_ENCRYPTION_KEY=<same_generated_base64_key_used_by_worker>
+GOOGLE_OAUTH_CLIENT_ID=<google_oauth_client_id>
+GOOGLE_OAUTH_CLIENT_SECRET=<google_oauth_client_secret>
+GOOGLE_OAUTH_CALLBACK_URL=http://localhost:4000/connections/google/oauth/callback
+GOOGLE_OAUTH_SCOPES=openid email profile https://www.googleapis.com/auth/spreadsheets
+WEB_URL=http://localhost:3000
+CONNECTION_ALLOWED_REDIRECT_ORIGINS=http://localhost:3000
+```
+
+Put these values in `apps/worker/.env.local`:
+
+```text
+CONNECTION_TOKEN_ENCRYPTION_KEY=<same_generated_base64_key_used_by_api>
+GOOGLE_OAUTH_CLIENT_ID=<google_oauth_client_id>
+GOOGLE_OAUTH_CLIENT_SECRET=<google_oauth_client_secret>
+GOOGLE_REQUIRE_USER_CONNECTION=true
+```
+
+Set Google MCP real mode in `mcp/google/.env.local`:
+
+```text
+GOOGLE_INTEGRATION_MODE=real
+GOOGLE_SHEETS_WORKSHEET_NAME=Milestones
+```
+
+Restart `npm run dev`, open `http://localhost:3000`, enter the same `User ID` you want to use for the run, and click `Connect Google`.
+
+Then run the workflow with:
+
+- The same connected `User ID`.
+- A real `Sheet ID`.
+- `worksheetName` omitted unless you need a non-default tab name.
+
+Expected real Google outcome:
+
+- The Google step output has `source: "google"`.
+- The response includes `spreadsheetId`, `range`, `rowNumber`, and a Sheets URL.
+- Re-running or retrying the same `workflowId` updates the existing row instead of appending a duplicate.
+- If `GOOGLE_REQUIRE_USER_CONNECTION=true` and no Google connection exists, the Google step enters `WAITING_FOR_AUTH` and the run becomes `WAITING_FOR_USER`.
+
+## Phase 9 LinkedIn User Connections
+
+Phase 9 lets a user connect LinkedIn, generate a safe draft, and publish only after explicit approval.
+
+Create a LinkedIn developer app:
+
+1. Open the LinkedIn Developer portal.
+2. Create or select an app for local testing.
+3. Configure OAuth redirect URL `http://localhost:4000/connections/linkedin/oauth/callback`.
+4. Request or enable the products/permissions needed for `openid`, `profile`, and `w_member_social`.
+
+Put these values in `apps/api/.env.local`:
+
+```text
+CONNECTION_TOKEN_ENCRYPTION_KEY=<same_generated_base64_key_used_by_worker>
+LINKEDIN_OAUTH_CLIENT_ID=<linkedin_client_id>
+LINKEDIN_OAUTH_CLIENT_SECRET=<linkedin_client_secret>
+LINKEDIN_OAUTH_CALLBACK_URL=http://localhost:4000/connections/linkedin/oauth/callback
+LINKEDIN_OAUTH_SCOPES=openid profile w_member_social
+WEB_URL=http://localhost:3000
+CONNECTION_ALLOWED_REDIRECT_ORIGINS=http://localhost:3000
+```
+
+Put these values in `apps/worker/.env.local`:
+
+```text
+CONNECTION_TOKEN_ENCRYPTION_KEY=<same_generated_base64_key_used_by_api>
+LINKEDIN_OAUTH_CLIENT_ID=<linkedin_client_id>
+LINKEDIN_OAUTH_CLIENT_SECRET=<linkedin_client_secret>
+LINKEDIN_REQUIRE_USER_CONNECTION=true
+```
+
+Set LinkedIn MCP real mode in `mcp/linkedin/.env.local`:
+
+```text
+LINKEDIN_INTEGRATION_MODE=real
+LINKEDIN_API_BASE_URL=https://api.linkedin.com
+LINKEDIN_API_VERSION=202606
+```
+
+Restart `npm run dev`, open `http://localhost:3000`, enter the same `User ID` you want to use for the run, and click `Connect LinkedIn`.
+
+Expected real LinkedIn outcome:
+
+- The LinkedIn draft step always remains safe and local.
+- The first real publish attempt without approval returns `LINKEDIN_APPROVAL_REQUIRED`, the step enters `WAITING_FOR_AUTH`, and the run becomes `WAITING_FOR_USER`.
+- The simulator retry timeline shows `Approve publish` for that step.
+- Clicking `Approve publish` calls `POST /runs/:runId/steps/publish_linkedin_post/approve`, persists `approved: true`, and queues the retry.
+- The approved retry sends the user's LinkedIn token and author URN to `mcp/linkedin`, which calls `POST /rest/posts`.
+- If `LINKEDIN_REQUIRE_USER_CONNECTION=true` and no LinkedIn connection exists, the LinkedIn step enters `WAITING_FOR_AUTH` and the run becomes `WAITING_FOR_USER`.
+
+For local adapter smoke tests only, `mcp/linkedin/.env.local` can use `LINKEDIN_ACCESS_TOKEN` and `LINKEDIN_AUTHOR_URN` instead of a per-user connection. Production-like runs should use user-owned connections.
+
 ## Development Safety
 
 - Start in mock mode.

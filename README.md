@@ -51,4 +51,4 @@ Start here:
 
 ## Current Status
 
-Phases 1 through 6 are implemented for the mock workflow path: the monorepo runs, shared contracts exist, Saga state is durable in Postgres, mock MCP services execute the flagship workflow, BullMQ workers process queued mock execution with retries, and the Next.js simulator shows real run state, outbox events, failure toggles, retry timeline, and payload inspection. Real platform integrations are later phases.
+Phases 1 through 9 are implemented for the MVP path: the monorepo runs, shared contracts exist, Saga state is durable in Postgres, mock MCP services execute the flagship workflow, BullMQ workers process queued execution with retries, the Next.js simulator shows real run state and events, users can connect GitHub, Google, and LinkedIn through OAuth, the GitHub MCP service can fetch real repository metadata and recent commits, the Google MCP service can upsert real Sheets rows idempotently, and the LinkedIn MCP service supports safe draft mode plus approval-gated real publishing.

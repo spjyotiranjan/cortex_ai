@@ -145,6 +145,15 @@ h3 {
   color: #81251b;
 }
 
+.success-banner {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid #abd8bd;
+  border-radius: 6px;
+  background: #ecf9f1;
+  color: #17613c;
+}
+
 .control-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 360px;
@@ -154,6 +163,7 @@ h3 {
 
 .command-panel,
 .failure-panel,
+.connection-panel,
 .graph-section,
 .event-log,
 .retry-panel,
@@ -291,6 +301,39 @@ textarea:focus {
 .graph-section {
   padding: 16px;
   margin-bottom: 16px;
+}
+
+.connection-panel {
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.connection-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 96px;
+}
+
+.connection-row + .connection-row {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e5ebf0;
+}
+
+.connection-row p:last-child {
+  margin-top: 8px;
+  color: #43515c;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.connection-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 180px;
 }
 
 .graph-row {
@@ -494,6 +537,15 @@ textarea:focus {
   .section-heading {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .connection-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .connection-actions {
+    min-width: 0;
   }
 
   .primary-button,

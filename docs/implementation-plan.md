@@ -157,6 +157,43 @@ Exit criteria:
 - A real repo can be summarized from recent commit data.
 - GitHub fetch results are cached per run.
 
+Implemented status:
+
+- `mcp/github` supports `GITHUB_INTEGRATION_MODE=real` using the GitHub REST API.
+- Real mode fetches repository metadata and recent commits, maps rate-limit/auth/validation errors into the shared error contract, and returns artifact links.
+- Mock mode remains the default for credential-free local development.
+- The current `GITHUB_TOKEN` path is for local developer smoke tests only. It is not the production multi-user auth model.
+- The existing worker path stores the GitHub response as the durable `recent_commits` artifact and reuses completed GitHub output during downstream retries.
+
+## Phase 7.5: User Connections and OAuth Foundation
+
+Deliverables:
+
+- User connection model for external platforms.
+- OAuth initiation and callback endpoints for GitHub first, then Google and LinkedIn.
+- Durable connection metadata in Postgres.
+- Encrypted token storage or integration with a managed secrets vault.
+- Token refresh/revocation handling where the platform supports it.
+- Connection health/status endpoint for the simulator.
+- Worker credential resolution by `userId` and platform before calling MCP services.
+
+Exit criteria:
+
+- A user can connect their own GitHub account.
+- The GitHub MCP real adapter can be called with that user's token instead of a process-level `GITHUB_TOKEN`.
+- Saga runs use user-scoped credentials and move to `WAITING_FOR_USER` when a required connection is missing or expired.
+- Environment tokens remain allowed only for local development and non-production smoke tests.
+
+Implemented status:
+
+- `user_connections` and `oauth_connection_states` tables are added for connection metadata and OAuth CSRF state.
+- `apps/api` exposes `GET /connections`, platform OAuth start/callback endpoints, `GET /connections/:connectionId/health`, and `DELETE /connections/:connectionId`.
+- GitHub OAuth access tokens are encrypted with `CONNECTION_TOKEN_ENCRYPTION_KEY` before storage.
+- `apps/worker` resolves GitHub credentials by Saga `userId` and forwards the user token to `mcp/github`.
+- `mcp/github` accepts a per-request GitHub token via `Authorization: Bearer <token>` and still supports local env-token fallback.
+- `apps/web` includes a GitHub connection panel for OAuth start, connection status, refresh, and revoke.
+- `GITHUB_REQUIRE_USER_CONNECTION=true` enforces user-owned GitHub connections and moves missing credentials into recoverable auth-required Saga state.
+
 ## Phase 8: Real Google Sheets Integration
 
 Deliverables:
@@ -169,6 +206,16 @@ Deliverables:
 Exit criteria:
 
 - Re-running or retrying the workflow updates or reuses the same row instead of appending duplicates.
+
+Implemented status:
+
+- `apps/api` exposes Google OAuth start/callback through `POST /connections/google/oauth/start` and `GET /connections/google/oauth/callback`.
+- Google access and refresh tokens are encrypted in `user_connections` with the existing connection repository.
+- `apps/worker` resolves the user's Google connection by Saga `userId`, refreshes expiring access tokens when a refresh token is available, and forwards the current token to `mcp/google`.
+- `mcp/google` supports `GOOGLE_INTEGRATION_MODE=real` and upserts rows through the Google Sheets API.
+- Real Google Sheets upsert reads the worksheet by `workflow_id`, updates the existing row when present, and appends only when no matching workflow row exists.
+- The simulator includes a Google connection action and sends the configured Sheet ID into the Saga plan.
+- `GOOGLE_REQUIRE_USER_CONNECTION=true` enforces user-owned Google credentials and moves missing credentials into recoverable auth-required Saga state.
 
 ## Phase 9: LinkedIn Integration
 
@@ -184,6 +231,17 @@ Exit criteria:
 
 - LinkedIn post can be generated safely in draft mode.
 - Publishing is gated by user approval until production readiness is proven.
+
+Implemented status:
+
+- `apps/api` exposes LinkedIn OAuth start/callback through `POST /connections/linkedin/oauth/start` and `GET /connections/linkedin/oauth/callback`.
+- LinkedIn access and refresh tokens, when returned by LinkedIn, are encrypted in `user_connections` with the existing connection repository.
+- `apps/worker` resolves the user's LinkedIn connection by Saga `userId`, checks for `w_member_social`, refreshes expiring tokens when a refresh token is available, and forwards the current token and author URN to `mcp/linkedin`.
+- `mcp/linkedin` keeps mock draft/publish mode as the default and supports real publish mode when `LINKEDIN_INTEGRATION_MODE=real`.
+- Real LinkedIn publish calls `POST /rest/posts`, maps auth/rate-limit/validation errors into the shared error contract, and stores successful publish artifacts.
+- Real LinkedIn publish requires a Saga step input approval flag. The API exposes `POST /runs/:runId/steps/publish_linkedin_post/approve` to persist approval and enqueue the retry.
+- The simulator includes a LinkedIn connection action and an approval action when a publish step returns `LINKEDIN_APPROVAL_REQUIRED`.
+- `LINKEDIN_REQUIRE_USER_CONNECTION=true` enforces user-owned LinkedIn credentials and moves missing credentials into recoverable auth-required Saga state.
 
 ## Phase 10: Hardening and Deployment
 
