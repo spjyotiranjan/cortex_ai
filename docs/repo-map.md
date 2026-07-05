@@ -11,7 +11,8 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 - Phase 3 Saga persistence is implemented.
 - Phase 4 mock MCP behavior is implemented.
 - Phase 5 BullMQ worker execution is implemented for the mock MCP workflow path.
-- Live event streams, simulator UI, and real platform integrations are later phases.
+- Phase 6 simulator UI and API event streams are implemented for the mock workflow path.
+- Real platform integrations are later phases.
 
 ## Directory Tree
 
@@ -140,10 +141,13 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 GET /health
 POST /commands
 GET /runs/:runId
+GET /runs/:runId/events
 POST /runs/:runId/mock-execution
 POST /runs/:runId/mock-mcp-execution
 POST /runs/:runId/queue
 POST /runs/:runId/steps/:stepId/retry
+GET /simulate/failure
+POST /simulate/failure
 ```
 
 Notes:
@@ -154,6 +158,9 @@ Notes:
 - `POST /runs/:runId/mock-mcp-execution` is the Phase 4 mock end-to-end endpoint. It calls the GitHub, LinkedIn, and Google MCP mock services directly from the API and remains as a temporary smoke path. The Phase 5 worker queue path is the primary execution path.
 - `POST /runs/:runId/queue` enqueues an existing persisted run into `saga.control`.
 - `POST /runs/:runId/steps/:stepId/retry` manually queues a retryable or waiting step.
+- `GET /runs/:runId/events` streams Postgres outbox events as Server-Sent Events.
+- `GET /simulate/failure` reads the current LinkedIn mock failure setting through the API boundary.
+- `POST /simulate/failure` updates the LinkedIn mock failure setting through the API boundary.
 
 ### `apps/web` on port `3000`
 
@@ -161,6 +168,8 @@ Notes:
 GET /
 GET /api/health
 ```
+
+The Phase 6 simulator submits commands to `apps/api`, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, configures LinkedIn mock failures through `POST /simulate/failure`, and can manually retry eligible steps.
 
 ### `apps/worker` on port `4100`
 
@@ -208,18 +217,7 @@ MCP services are mock-only. They do not call real GitHub, LinkedIn, Google, OAut
 
 ## Planned API Contract Endpoints
 
-These are documented but not implemented yet:
-
-```http
-GET /runs/:runId/events
-POST /simulate/failure
-```
-
-Before implementing them, check:
-
-- `docs/api-contracts.md`
-- `docs/saga-and-idempotency.md`
-- `docs/implementation-plan.md`
+The planned Phase 6 endpoints are now implemented for the mock workflow path. Future planned API work begins with real platform integration and approval-gated LinkedIn publishing.
 
 ## Database Tables
 
@@ -284,6 +282,13 @@ Mock MCP workflow execution:
 - `mcp/github/src/main.ts`
 - `mcp/linkedin/src/main.ts`
 - `mcp/google/src/main.ts`
+
+Simulator UI and event stream:
+
+- `apps/web/app/page.tsx`
+- `apps/web/app/globals.css`
+- `apps/api/src/main.ts`
+- `packages/orchestrator/src/saga-repository.ts`
 
 The API files under `apps/api/src/database.ts`, `apps/api/src/saga-repository.ts`, `apps/api/src/saga-state.ts`, `apps/api/src/fallback-plan.ts`, and `apps/api/src/mock-mcp-workflow-executor.ts` are compatibility re-exports from `@cortex/orchestrator`.
 

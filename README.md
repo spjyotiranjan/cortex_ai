@@ -51,4 +51,4 @@ Start here:
 
 ## Current Status
 
-Phases 1 through 5 are implemented for the mock workflow path: the monorepo runs, shared contracts exist, Saga state is durable in Postgres, mock MCP services execute the flagship workflow, and BullMQ workers process queued mock execution with retries. Live event streams, simulator UI, and real platform integrations are later phases.
+Phases 1 through 6 are implemented for the mock workflow path: the monorepo runs, shared contracts exist, Saga state is durable in Postgres, mock MCP services execute the flagship workflow, BullMQ workers process queued mock execution with retries, and the Next.js simulator shows real run state, outbox events, failure toggles, retry timeline, and payload inspection. Real platform integrations are later phases.

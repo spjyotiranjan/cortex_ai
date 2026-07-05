@@ -26,11 +26,13 @@ User command
   -> UI receives live events
 ```
 
-Phase 5 status:
+Phase 6 status:
 
 - `POST /commands` currently stores the deterministic flagship fallback plan and enqueues `saga.control`.
 - The worker processes `saga.control`, `github.read`, `linkedin.publish`, and `google.sheet`.
 - The Phase 4 `mock-mcp-execution` API endpoint remains only as a direct smoke-test path.
+- `GET /runs/:runId/events` streams Postgres outbox events to the simulator through Server-Sent Events.
+- `apps/web` submits real commands, displays real Saga state, configures LinkedIn mock failures through the API, and exposes manual step retry controls.
 
 ## Main Components
 
@@ -91,6 +93,7 @@ Responsibilities:
 - Show platform status cards.
 - Show retry timelines and event logs.
 - Toggle simulated failures such as LinkedIn rate limits or auth errors.
+- Inspect run, step, and event payloads.
 
 The simulator should use real API events, not fake UI-only state.
 

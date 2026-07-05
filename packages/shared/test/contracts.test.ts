@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   ErrorContractSchema,
   ExecutionPlanSchema,
+  FailureSimulationRequestSchema,
   GitHubRecentCommitsRequestSchema,
   GoogleUpsertMilestoneRequestSchema,
   LinkedInDraftPostRequestSchema,
@@ -75,5 +76,24 @@ describe("contract schemas", () => {
         draftId: "draft_run_123"
       }).success
     ).toBe(true);
+  });
+
+  it("accepts Phase 6 LinkedIn failure simulation requests", () => {
+    expect(
+      FailureSimulationRequestSchema.safeParse({
+        platform: "linkedin",
+        mode: "rate_limit",
+        enabled: true,
+        failNextOnly: true
+      }).success
+    ).toBe(true);
+
+    expect(
+      FailureSimulationRequestSchema.safeParse({
+        platform: "github",
+        mode: "rate_limit",
+        enabled: true
+      }).success
+    ).toBe(false);
   });
 });

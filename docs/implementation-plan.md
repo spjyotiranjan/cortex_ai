@@ -136,6 +136,12 @@ Exit criteria:
 - UI reflects real server-side run status.
 - User can simulate a project launch and a LinkedIn failure.
 
+Implemented status:
+
+- `apps/web` provides the Phase 6 simulator dashboard.
+- The simulator submits `POST /commands`, streams `GET /runs/:runId/events`, polls `GET /runs/:runId`, applies LinkedIn mock failures through `POST /simulate/failure`, and can manually retry eligible steps.
+- `apps/api` streams run events from the Postgres outbox table and proxies LinkedIn failure simulation through the API boundary.
+
 ## Phase 7: Real GitHub Integration
 
 Deliverables:

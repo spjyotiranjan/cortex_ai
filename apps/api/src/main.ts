@@ -5,14 +5,22 @@ import {
   Controller,
   Get,
   Inject,
+  MessageEvent,
   Module,
   NotFoundException,
   Param,
-  Post
+  Post,
+  Sse
 } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
-import { DEFAULT_PORTS, SERVICE_NAMES, UserCommandSchema, createHealthResponse } from "@cortex/shared";
+import {
+  DEFAULT_PORTS,
+  FailureSimulationRequestSchema,
+  SERVICE_NAMES,
+  UserCommandSchema,
+  createHealthResponse
+} from "@cortex/shared";
 import {
   MockMcpExecutionStateError,
   MockMcpWorkflowExecutor,
@@ -25,6 +33,7 @@ import {
   type Database,
   type ExecutionQueues
 } from "@cortex/orchestrator";
+import { Observable } from "rxjs";
 
 const DATABASE = "DATABASE";
 const EXECUTION_QUEUES = "EXECUTION_QUEUES";
@@ -73,6 +82,57 @@ class SagaController {
     return run;
   }
 
+  @Sse("runs/:runId/events")
+  streamRunEvents(@Param("runId") runId: string) {
+    return new Observable<MessageEvent>((subscriber) => {
+      let lastEventId: string | undefined;
+      let closed = false;
+      let polling = false;
+
+      const poll = async () => {
+        if (closed || polling) {
+          return;
+        }
+
+        polling = true;
+        try {
+          const run = await this.sagaRepository.getRun(runId);
+          if (!run) {
+            subscriber.error(new NotFoundException(`Saga run not found: ${runId}`));
+            return;
+          }
+
+          const events = await this.sagaRepository.listRunEvents(runId, {
+            afterId: lastEventId,
+            limit: 100
+          });
+
+          for (const event of events) {
+            lastEventId = event.id;
+            subscriber.next({
+              id: event.id,
+              data: event
+            });
+          }
+        } catch (error) {
+          subscriber.error(error);
+        } finally {
+          polling = false;
+        }
+      };
+
+      void poll();
+      const interval = setInterval(() => {
+        void poll();
+      }, 1000);
+
+      return () => {
+        closed = true;
+        clearInterval(interval);
+      };
+    });
+  }
+
   @Post("runs/:runId/mock-execution")
   async completeWithMockExecution(@Param("runId") runId: string) {
     return this.sagaRepository.completeWithMockExecution(runId);
@@ -109,6 +169,49 @@ class SagaController {
       throw new BadRequestException(error instanceof Error ? error.message : String(error));
     }
   }
+
+  @Get("simulate/failure")
+  async getFailureSimulation() {
+    const config = await requestLinkedInFailureConfig("GET");
+    return {
+      platform: "linkedin",
+      ...config
+    };
+  }
+
+  @Post("simulate/failure")
+  async setFailureSimulation(@Body() body: unknown) {
+    const parsed = FailureSimulationRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+
+    const { platform: _platform, ...configInput } = parsed.data;
+    const config = await requestLinkedInFailureConfig("POST", configInput);
+    return {
+      platform: "linkedin",
+      ...config
+    };
+  }
+}
+
+async function requestLinkedInFailureConfig(method: "GET" | "POST", body?: unknown) {
+  const response = await fetch(`${linkedInMcpBaseUrl()}/mock/failures`, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new BadRequestException(payload);
+  }
+
+  return payload;
+}
+
+function linkedInMcpBaseUrl() {
+  return process.env.MCP_LINKEDIN_URL ?? `http://localhost:${DEFAULT_PORTS.linkedinMcp}`;
 }
 
 @Module({

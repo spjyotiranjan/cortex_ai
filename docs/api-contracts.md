@@ -143,12 +143,13 @@ LinkedIn auth failure behavior:
 GET /runs/:runId/events
 ```
 
-Use Server-Sent Events for the MVP.
+Use Server-Sent Events for the MVP. Phase 6 streams existing and newly inserted Postgres `outbox_events` for the requested run. The UI also polls `GET /runs/:runId` so every visual state is based on durable Saga state.
 
 Example event:
 
 ```json
 {
+  "id": "42",
   "type": "step.retry_scheduled",
   "runId": "run_123",
   "stepId": "step_linkedin_publish",
@@ -202,6 +203,21 @@ Retry is allowed for steps in `RETRY_SCHEDULED`, `WAITING_FOR_AUTH`, `WAITING_FO
 ### Simulate Failure
 
 ```http
+GET /simulate/failure
+```
+
+Response:
+
+```json
+{
+  "platform": "linkedin",
+  "mode": "none",
+  "enabled": false,
+  "failNextOnly": false
+}
+```
+
+```http
 POST /simulate/failure
 ```
 
@@ -211,7 +227,8 @@ Request:
 {
   "platform": "linkedin",
   "mode": "rate_limit",
-  "enabled": true
+  "enabled": true,
+  "failNextOnly": true
 }
 ```
 
@@ -221,9 +238,12 @@ Response:
 {
   "platform": "linkedin",
   "mode": "rate_limit",
-  "enabled": true
+  "enabled": true,
+  "failNextOnly": true
 }
 ```
+
+Phase 6 supports LinkedIn mock failures only. The API proxies this request to the LinkedIn MCP mock service instead of letting the UI talk directly to MCP internals.
 
 ## Planner Contract
 

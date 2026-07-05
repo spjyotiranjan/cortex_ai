@@ -74,6 +74,11 @@ Cover:
 - Payload inspector displays selected step data.
 - Mobile and desktop layouts do not overlap.
 
+Phase 6 implementation note:
+
+- The simulator should be verified against `POST /commands`, `GET /runs/:runId`, `GET /runs/:runId/events`, and `POST /simulate/failure`.
+- Event log assertions should use streamed outbox events, not synthetic client-only events.
+
 ## Contract Tests
 
 Use shared fixtures to keep TypeScript and Python models aligned.

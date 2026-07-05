@@ -181,3 +181,20 @@ Consequences:
 - Retryable LinkedIn failures persist `RETRY_SCHEDULED` and schedule delayed retry jobs.
 - Max-attempt exhaustion moves the step to `FAILED` with dead-letter metadata in the persisted error payload.
 - Google Sheets mock logging runs after LinkedIn reaches a stable status so the milestone row records meaningful LinkedIn state.
+
+## 2026-07-05: Use Postgres Outbox Events for the Phase 6 Simulator Stream
+
+Decision:
+
+The Phase 6 simulator consumes `GET /runs/:runId/events`, a Server-Sent Events endpoint backed by the Postgres `outbox_events` table. The web app also polls `GET /runs/:runId` for the latest durable Saga state.
+
+Reason:
+
+The simulator must reflect real server-side state and transitions. Streaming from the outbox keeps the UI aligned with the same events used for auditability and future notification delivery, while polling the run protects the UI from missed browser events or reconnect gaps.
+
+Consequences:
+
+- UI event logs come from persisted outbox rows, not client-only progress state.
+- The API reads event cursors without marking outbox rows as published.
+- Future live-event hardening can replace polling with database notifications or a dedicated publisher without changing the simulator contract.
+- Failure simulation goes through the API boundary via `/simulate/failure`, keeping MCP mock internals hidden from the web app.

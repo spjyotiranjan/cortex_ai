@@ -137,6 +137,23 @@ describeDb("SagaRepository Postgres integration", () => {
       "run.completed": 1
     });
 
+    const events = await repository.listRunEvents(runId);
+    expect(events[0]).toMatchObject({
+      type: "run.created",
+      runId,
+      stepId: null
+    });
+    expect(events.map((event) => Number(event.id))).toEqual(
+      events.map((event) => Number(event.id)).sort((left, right) => left - right)
+    );
+
+    const eventsAfterFirst = await repository.listRunEvents(runId, {
+      afterId: events[0].id,
+      limit: 2
+    });
+    expect(eventsAfterFirst).toHaveLength(2);
+    expect(eventsAfterFirst[0].id).toBe(events[1].id);
+
     const auditCount = await database.query<CountRow>("SELECT count(*)::int AS count FROM audit_logs WHERE run_id = $1", [
       runId
     ]);

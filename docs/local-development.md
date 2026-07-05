@@ -320,6 +320,39 @@ curl -X POST http://localhost:4000/runs/<runId>/mock-mcp-execution
 
 Use the Phase 5 queue path when validating worker retries and idempotency.
 
+## Phase 6 Simulator UI
+
+After Postgres, Redis, migrations, and `npm run dev` are running, open:
+
+```text
+http://localhost:3000
+```
+
+The simulator uses real service calls:
+
+- `POST http://localhost:4000/commands` to create and queue a Saga run.
+- `GET http://localhost:4000/runs/<runId>` to poll durable run state.
+- `GET http://localhost:4000/runs/<runId>/events` to stream Postgres outbox events with SSE.
+- `GET http://localhost:4000/simulate/failure` to read current LinkedIn mock failure state.
+- `POST http://localhost:4000/simulate/failure` to configure LinkedIn mock failures through the API boundary.
+- `POST http://localhost:4000/runs/<runId>/steps/<stepId>/retry` to manually retry eligible waiting or retryable steps.
+
+To simulate a LinkedIn rate-limit from the UI:
+
+1. Set failure mode to `rate_limit`.
+2. Keep `Enabled` checked.
+3. Keep `Fail next publish only` checked.
+4. Apply the failure setting.
+5. Run the flagship workflow.
+
+Expected outcome:
+
+- The GitHub and summary steps complete.
+- The LinkedIn step enters `RETRY_SCHEDULED` after the first publish attempt.
+- Google logs one idempotent row with the retryable LinkedIn status.
+- The event log receives outbox events from the API stream.
+- The retry timeline shows the LinkedIn retry state and allows manual retry.
+
 ## Development Safety
 
 - Start in mock mode.

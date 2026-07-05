@@ -68,6 +68,15 @@ interface PlatformArtifactRow extends QueryResultRow {
   updated_at: Date;
 }
 
+interface OutboxEventRow extends QueryResultRow {
+  id: string;
+  event_type: string;
+  run_id: string;
+  step_id: string | null;
+  payload: JsonRecord;
+  occurred_at: Date;
+}
+
 export interface SagaStepRecord extends SagaStep {
   dependsOn: string[];
   retryPolicy: RetryPolicy;
@@ -94,6 +103,15 @@ export interface PlatformArtifactRecord {
   payload: JsonRecord;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SagaEventRecord {
+  id: string;
+  type: string;
+  runId: string;
+  stepId: string | null;
+  timestamp: string;
+  payload: JsonRecord;
 }
 
 export interface TransitionStepOptions {
@@ -213,6 +231,29 @@ export class SagaRepository {
 
   async getRun(runId: string) {
     return fetchRun(this.db, runId);
+  }
+
+  async listRunEvents(runId: string, options: { afterId?: string; limit?: number } = {}) {
+    const limit = Math.min(Math.max(options.limit ?? 100, 1), 500);
+    const result = await this.db.query<OutboxEventRow>(
+      `
+        SELECT
+          id::text AS id,
+          event_type,
+          run_id,
+          step_id,
+          payload,
+          occurred_at
+        FROM outbox_events
+        WHERE run_id = $1
+          AND ($2::bigint IS NULL OR id > $2::bigint)
+        ORDER BY id ASC
+        LIMIT $3
+      `,
+      [runId, options.afterId ?? null, limit]
+    );
+
+    return result.rows.map(mapEvent);
   }
 
   async transitionRun(runId: string, toStatus: SagaRunStatus, payload: JsonRecord = {}) {
@@ -505,6 +546,17 @@ function mapArtifact(row: PlatformArtifactRow): PlatformArtifactRecord {
     payload: row.payload,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at)
+  };
+}
+
+function mapEvent(row: OutboxEventRow): SagaEventRecord {
+  return {
+    id: row.id,
+    type: row.event_type,
+    runId: row.run_id,
+    stepId: row.step_id,
+    timestamp: toIso(row.occurred_at),
+    payload: row.payload
   };
 }
 

@@ -173,6 +173,15 @@ export const MockFailureConfigSchema = z.object({
   failNextOnly: z.boolean().default(false)
 });
 
+export const FailureSimulationRequestSchema = z.object({
+  platform: z.literal("linkedin"),
+  mode: LinkedInFailureModeSchema,
+  enabled: z.boolean(),
+  failNextOnly: z.boolean().default(false)
+});
+
+export const FailureSimulationResponseSchema = FailureSimulationRequestSchema;
+
 export const LinkedInDraftPostRequestSchema = z.object({
   runId: z.string().min(1),
   summary: z.string().min(1),
@@ -261,6 +270,8 @@ export type GitHubCommit = z.infer<typeof GitHubCommitSchema>;
 export type GitHubRecentCommitsResponse = z.infer<typeof GitHubRecentCommitsResponseSchema>;
 export type LinkedInFailureMode = z.infer<typeof LinkedInFailureModeSchema>;
 export type MockFailureConfig = z.infer<typeof MockFailureConfigSchema>;
+export type FailureSimulationRequest = z.infer<typeof FailureSimulationRequestSchema>;
+export type FailureSimulationResponse = z.infer<typeof FailureSimulationResponseSchema>;
 export type LinkedInDraftPostRequest = z.infer<typeof LinkedInDraftPostRequestSchema>;
 export type LinkedInDraftPostResponse = z.infer<typeof LinkedInDraftPostResponseSchema>;
 export type LinkedInPublishPostRequest = z.infer<typeof LinkedInPublishPostRequestSchema>;
