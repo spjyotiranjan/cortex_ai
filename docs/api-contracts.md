@@ -191,6 +191,8 @@ POST /runs/:runId/mock-execution
 
 This is a state-only smoke endpoint for Phase 3. It moves persisted steps through `PENDING -> QUEUED -> RUNNING -> COMPLETED` and marks the run `COMPLETED`. It does not call MCP services, BullMQ, or external platform APIs.
 
+Phase 11 status: legacy only and disabled unless `ENABLE_LEGACY_MOCK_ENDPOINTS=true`.
+
 ### Complete Phase 4 Mock MCP Execution
 
 ```http
@@ -199,7 +201,7 @@ POST /runs/:runId/mock-mcp-execution
 
 This endpoint executes the flagship mock workflow against the local MCP mock services and persists artifacts into Postgres. It is a temporary mock workflow executor introduced in Phase 4 before BullMQ worker execution exists.
 
-Phase 5 note: keep this endpoint for direct smoke testing only. The primary execution path is `POST /commands` or `POST /runs/:runId/queue`, followed by the worker processing BullMQ jobs.
+Phase 11 status: legacy only and disabled unless `ENABLE_LEGACY_MOCK_ENDPOINTS=true`. The primary execution path is `POST /commands` or `POST /runs/:runId/queue`, followed by the worker processing BullMQ jobs with real adapters and user-owned connections.
 
 Successful behavior:
 
@@ -304,11 +306,13 @@ Response:
 }
 ```
 
-### Simulate Failure
+### Legacy Simulate Failure
 
 ```http
 GET /simulate/failure
 ```
+
+Phase 11 status: disabled unless `ENABLE_LEGACY_MOCK_ENDPOINTS=true`. This endpoint is not part of the product UI path.
 
 Response:
 
@@ -347,7 +351,7 @@ Response:
 }
 ```
 
-Phase 6 supports LinkedIn mock failures only. The API proxies this request to the LinkedIn MCP mock service instead of letting the UI talk directly to MCP internals.
+Historical Phase 6 behavior supported LinkedIn mock failures only. When explicitly enabled for legacy/local tests, the API proxies this request to the LinkedIn MCP mock service instead of letting the UI talk directly to MCP internals. The LinkedIn MCP `/mock/failures` route also requires `ENABLE_MCP_MOCK_ENDPOINTS=true`.
 
 ## Planner Contract
 
@@ -465,9 +469,9 @@ Response:
 }
 ```
 
-Phase 7 note: mock mode returns the same shape with `source: "mock"`. Real mode is enabled with `GITHUB_INTEGRATION_MODE=real`; the worker and API continue using the same Saga step and MCP endpoint.
+Phase 11 note: real mode is the default for product runtime. Explicit mock mode returns the same shape with `source: "mock"` only when `GITHUB_INTEGRATION_MODE=mock`; the worker and API continue using the same Saga step and MCP endpoint.
 
-The `GITHUB_TOKEN` environment path is for local developer smoke tests only. Production real GitHub calls should use a user-owned connection resolved from `userId` once the User Connections/OAuth foundation is implemented.
+The `GITHUB_TOKEN` environment path is for local developer smoke tests only. Product GitHub calls should use a user-owned connection resolved from the authenticated Saga user.
 
 ## User Connection API
 
@@ -722,7 +726,7 @@ Response:
 }
 ```
 
-Mock mode ignores `approved` and returns `source: "mock"` for credential-free local testing. Real mode requires `approved: true`, a LinkedIn access token through `Authorization: Bearer <token>` or local smoke-test env, and an author URN. Missing approval returns `LINKEDIN_APPROVAL_REQUIRED` with `failureMode: "auth_required"`.
+Phase 11 note: real mode is the default for product runtime. Explicit mock mode ignores `approved` and returns `source: "mock"` only when `LINKEDIN_INTEGRATION_MODE=mock`. Real mode requires `approved: true`, a LinkedIn access token through `Authorization: Bearer <token>` or local smoke-test env, and an author URN. Missing approval returns `LINKEDIN_APPROVAL_REQUIRED` with `failureMode: "auth_required"`.
 
 ## Google MCP Contract
 
@@ -773,7 +777,7 @@ Response:
 }
 ```
 
-Phase 8 note: mock mode returns the same shape with `source: "mock"`. Real mode is enabled with `GOOGLE_INTEGRATION_MODE=real`; the worker forwards the user's connected Google token to the MCP service. The adapter reads the worksheet, searches column A for `workflowId`, updates that row if found, and appends only if no matching row exists.
+Phase 11 note: real mode is the default for product runtime. Explicit mock mode returns the same shape with `source: "mock"` only when `GOOGLE_INTEGRATION_MODE=mock`; the worker forwards the user's connected Google token to the MCP service. The adapter reads the worksheet, searches column A for `workflowId`, updates that row if found, and appends only if no matching row exists.
 
 ## Error Contract
 

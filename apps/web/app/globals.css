@@ -203,13 +203,12 @@ h3 {
 
 .control-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   margin-bottom: 16px;
 }
 
 .command-panel,
-.failure-panel,
 .connection-panel,
 .graph-section,
 .event-log,
@@ -220,8 +219,7 @@ h3 {
   background: #ffffff;
 }
 
-.command-panel,
-.failure-panel {
+.command-panel {
   padding: 16px;
 }
 
@@ -301,48 +299,6 @@ textarea:focus {
 
 .full-width {
   width: 100%;
-}
-
-.toggle-row {
-  display: grid;
-  gap: 10px;
-  margin: 14px 0;
-}
-
-.inline-control {
-  display: flex;
-  grid-template-columns: unset;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-}
-
-.inline-control input {
-  width: 16px;
-  min-height: 16px;
-}
-
-.failure-state {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 14px;
-  color: #43515c;
-  font-size: 13px;
-}
-
-.dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-}
-
-.dot.ok {
-  background: #2b9c63;
-}
-
-.dot.warning {
-  background: #c28c0a;
 }
 
 .graph-section {

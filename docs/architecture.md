@@ -46,24 +46,24 @@ Authenticated user message
   -> UI receives live events and final artifacts
 ```
 
-Phase 9 status:
+Phase 11 status:
 
 - `POST /commands` currently stores the deterministic flagship fallback plan and enqueues `saga.control`.
 - The worker processes `saga.control`, `github.read`, `linkedin.publish`, and `google.sheet`.
-- The Phase 4 `mock-mcp-execution` API endpoint remains only as a direct smoke-test path.
+- The Phase 4 `mock-mcp-execution` API endpoint remains only as a legacy smoke-test path and is disabled unless `ENABLE_LEGACY_MOCK_ENDPOINTS=true`.
 - `GET /runs/:runId/events` streams Postgres outbox events to the simulator through Server-Sent Events.
-- `apps/web` submits real commands, displays real Saga state, configures LinkedIn mock failures through the API, and exposes manual step retry controls.
-- `mcp/github` can fetch real GitHub repository metadata and recent commits when `GITHUB_INTEGRATION_MODE=real` is configured.
+- `apps/web` submits real commands, displays real Saga state, manages connected accounts, and exposes manual retry plus LinkedIn approval controls. It no longer exposes mock failure toggles.
+- `mcp/github` defaults to real GitHub repository metadata and recent commit fetches unless `GITHUB_INTEGRATION_MODE=mock` is explicitly configured.
 - The current GitHub environment token is a local development path only. Production multi-user workflows require user-owned connected accounts.
 - Phase 7.5 adds GitHub OAuth connection endpoints, encrypted token storage, and worker credential resolution by `userId`.
-- `mcp/google` can upsert real Google Sheets milestone rows when `GOOGLE_INTEGRATION_MODE=real` is configured.
+- `mcp/google` defaults to real Google Sheets milestone upserts unless `GOOGLE_INTEGRATION_MODE=mock` is explicitly configured.
 - Phase 8 adds Google OAuth connection endpoints, encrypted access/refresh token storage, worker token refresh, and idempotent row updates by `workflow_id`.
 - Phase 9 adds LinkedIn OAuth connection endpoints, worker credential forwarding, side-effect-free draft generation, and approval-gated real publishing.
 
-Roadmap direction after Phase 9:
+Roadmap direction after Phase 11:
 
-- Phase 10 adds Auth.js sessions and stops treating typed `userId` as a product identity boundary.
-- Phase 11 retires runtime mocks from the product path and requires real connected accounts for current-platform execution.
+- Phase 10 added Auth.js sessions and stopped treating typed `userId` as a product identity boundary.
+- Phase 11 retired runtime mocks from the product path and requires real connected accounts for current-platform execution by default.
 - Phase 12 connects the planner to OpenAI for general current-platform planning.
 - Phase 13 requires full-plan approval before side-effecting external work while allowing audited read-only knowledge refreshes for answer intents.
 - Phase 14 replaces the simulator-first UI with a chat-first product workspace plus control dashboards.

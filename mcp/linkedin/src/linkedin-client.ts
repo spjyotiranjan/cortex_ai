@@ -283,7 +283,7 @@ export class LinkedInPostService {
 
 export function linkedInPostServiceConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LinkedInPostServiceConfig {
   return {
-    mode: env.LINKEDIN_INTEGRATION_MODE === "real" ? "real" : "mock",
+    mode: env.LINKEDIN_INTEGRATION_MODE === "mock" ? "mock" : "real",
     accessToken: env.LINKEDIN_ACCESS_TOKEN,
     authorUrn: env.LINKEDIN_AUTHOR_URN,
     apiBaseUrl: env.LINKEDIN_API_BASE_URL ?? DEFAULT_LINKEDIN_API_BASE_URL,

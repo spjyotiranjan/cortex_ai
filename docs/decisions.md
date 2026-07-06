@@ -197,13 +197,13 @@ Consequences:
 - UI event logs come from persisted outbox rows, not client-only progress state.
 - The API reads event cursors without marking outbox rows as published.
 - Future live-event hardening can replace polling with database notifications or a dedicated publisher without changing the simulator contract.
-- Failure simulation goes through the API boundary via `/simulate/failure`, keeping MCP mock internals hidden from the web app.
+- Historical Phase 6 failure simulation went through the API boundary via `/simulate/failure`, keeping MCP mock internals hidden from the web app. Phase 11 disables that endpoint unless legacy mock endpoints are explicitly enabled.
 
 ## 2026-07-05: Use Token-Based GitHub REST Integration for Phase 7
 
 Decision:
 
-Phase 7 uses the GitHub REST API from `mcp/github` when `GITHUB_INTEGRATION_MODE=real` is set. The service accepts a local `GITHUB_TOKEN` for private repositories and higher REST limits, while mock mode remains the default.
+Phase 7 used the GitHub REST API from `mcp/github` when `GITHUB_INTEGRATION_MODE=real` was set. The service accepted a local `GITHUB_TOKEN` for private repositories and higher REST limits. Phase 11 later made real mode the default and mock mode explicit.
 
 Reason:
 
@@ -284,7 +284,7 @@ Consequences:
 
 - `apps/api` owns LinkedIn OAuth start/callback and stores LinkedIn connection metadata in `user_connections`.
 - `apps/worker` resolves LinkedIn credentials by Saga `userId`, checks for `w_member_social`, and forwards the token plus author URN to `mcp/linkedin`.
-- `mcp/linkedin` defaults to mock mode and supports real `POST /rest/posts` only when `LINKEDIN_INTEGRATION_MODE=real`.
+- Phase 9 introduced real `POST /rest/posts` behind `LINKEDIN_INTEGRATION_MODE=real`; Phase 11 later made real mode the default and mock mode explicit.
 - Missing approval maps to `LINKEDIN_APPROVAL_REQUIRED` with `failureMode: "auth_required"` so the run enters `WAITING_FOR_USER`.
 - `POST /runs/:runId/steps/:stepId/approve` persists approval and queues the approved retry.
 - `LINKEDIN_REQUIRE_USER_CONNECTION=true` should be used in production-like runs to prevent process-token fallback.
@@ -458,3 +458,22 @@ Consequences:
 - Runtime mock endpoints and simulator failure toggles should not be part of the product UX.
 - Local development should use real adapters, sandbox/test accounts, or isolated test doubles.
 - Automated tests may fake external services, but production code paths should be real implementation paths.
+
+## 2026-07-06: Default Product Runtime to Real User-Owned Adapters
+
+Decision:
+
+Phase 11 makes real GitHub, Google, and LinkedIn adapter mode the default runtime behavior, and requires user-owned connected accounts by default during worker execution. Mock execution endpoints, MCP `/mock/*` routes, and LinkedIn failure simulation are retained only as explicit opt-in legacy/local contract test surfaces.
+
+Reason:
+
+CORTEX AI is now past mock-first validation. The product path must prove the actual multi-user authorization and side-effect model: Auth.js session identity, encrypted user connections, worker credential resolution, MCP adapter calls, Saga retries, idempotency, and user approval for LinkedIn publishing.
+
+Consequences:
+
+- `*_INTEGRATION_MODE` defaults to `real`; set `mock` only for isolated tests or local contract checks.
+- `*_REQUIRE_USER_CONNECTION` defaults to requiring the signed-in user's platform connection; set `false` only for tests that intentionally bypass user credentials.
+- `ENABLE_LEGACY_MOCK_ENDPOINTS=true` is required for API mock execution and failure simulation endpoints.
+- `ENABLE_MCP_MOCK_ENDPOINTS=true` is required for MCP `/mock/*` inspection, reset, and failure routes.
+- The product UI must not expose manual failure toggles or depend on mock MCP responses.
+- Retry, auth, rate-limit, and idempotency tests should use controlled fake servers or explicit mock mode rather than normal product runtime settings.

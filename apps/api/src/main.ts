@@ -36,8 +36,8 @@ import {
   GoogleOAuthError,
   LinkedInOAuthClient,
   LinkedInOAuthError,
-  MockMcpExecutionStateError,
-  MockMcpWorkflowExecutor,
+  McpExecutionStateError,
+  McpWorkflowExecutor,
   SagaRepository,
   createDatabase,
   createExecutionQueues,
@@ -96,7 +96,7 @@ class MeController {
 class SagaController {
   constructor(
     @Inject(SagaRepository) private readonly sagaRepository: SagaRepository,
-    @Inject(MockMcpWorkflowExecutor) private readonly mockMcpWorkflowExecutor: MockMcpWorkflowExecutor,
+    @Inject(McpWorkflowExecutor) private readonly mcpWorkflowExecutor: McpWorkflowExecutor,
     @Inject(EXECUTION_QUEUES) private readonly executionQueues: ExecutionQueues
   ) {}
 
@@ -184,17 +184,19 @@ class SagaController {
 
   @Post("runs/:runId/mock-execution")
   async completeWithMockExecution(@Req() request: FastifyRequest, @Param("runId") runId: string) {
+    assertLegacyMockEndpointsEnabled();
     await this.assertExistingRunOwner(request, runId);
     return this.sagaRepository.completeWithMockExecution(runId);
   }
 
   @Post("runs/:runId/mock-mcp-execution")
   async completeWithMockMcpExecution(@Req() request: FastifyRequest, @Param("runId") runId: string) {
+    assertLegacyMockEndpointsEnabled();
     await this.assertExistingRunOwner(request, runId);
     try {
-      return await this.mockMcpWorkflowExecutor.execute(runId);
+      return await this.mcpWorkflowExecutor.execute(runId);
     } catch (error) {
-      if (error instanceof MockMcpExecutionStateError) {
+      if (error instanceof McpExecutionStateError) {
         throw new BadRequestException(error.message);
       }
 
@@ -258,6 +260,7 @@ class SagaController {
 
   @Get("simulate/failure")
   async getFailureSimulation() {
+    assertLegacyMockEndpointsEnabled();
     const config = await requestLinkedInFailureConfig("GET");
     return {
       platform: "linkedin",
@@ -267,6 +270,7 @@ class SagaController {
 
   @Post("simulate/failure")
   async setFailureSimulation(@Body() body: unknown) {
+    assertLegacyMockEndpointsEnabled();
     const parsed = FailureSimulationRequestSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
@@ -653,6 +657,12 @@ async function requestLinkedInFailureConfig(method: "GET" | "POST", body?: unkno
   return payload;
 }
 
+function assertLegacyMockEndpointsEnabled() {
+  if (process.env.ENABLE_LEGACY_MOCK_ENDPOINTS !== "true") {
+    throw new NotFoundException("Legacy mock endpoints are disabled for product runtime.");
+  }
+}
+
 function linkedInMcpBaseUrl() {
   return process.env.MCP_LINKEDIN_URL ?? `http://localhost:${DEFAULT_PORTS.linkedinMcp}`;
 }
@@ -883,9 +893,9 @@ function webBaseUrl() {
       useFactory: () => new LinkedInOAuthClient()
     },
     {
-      provide: MockMcpWorkflowExecutor,
+      provide: McpWorkflowExecutor,
       useFactory: (sagaRepository: SagaRepository, connectionRepository: ConnectionRepository) =>
-        new MockMcpWorkflowExecutor(sagaRepository, undefined, connectionRepository),
+        new McpWorkflowExecutor(sagaRepository, undefined, connectionRepository),
       inject: [SagaRepository, ConnectionRepository]
     }
   ]

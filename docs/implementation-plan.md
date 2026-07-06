@@ -128,19 +128,19 @@ Deliverables:
 - Platform cards.
 - Event log.
 - Retry timeline.
-- Failure toggles.
+- Retry and approval controls.
 - Payload inspector.
 
 Exit criteria:
 
 - UI reflects real server-side run status.
-- User can simulate a project launch and a LinkedIn failure.
+- User can run the flagship workflow and inspect retry or waiting states.
 
 Implemented status:
 
 - `apps/web` provides the Phase 6 simulator dashboard.
-- The simulator submits `POST /commands`, streams `GET /runs/:runId/events`, polls `GET /runs/:runId`, applies LinkedIn mock failures through `POST /simulate/failure`, and can manually retry eligible steps.
-- `apps/api` streams run events from the Postgres outbox table and proxies LinkedIn failure simulation through the API boundary.
+- The simulator submits `POST /commands`, streams `GET /runs/:runId/events`, polls `GET /runs/:runId`, can manually retry eligible steps, and can approve a blocked LinkedIn publish step.
+- `apps/api` streams run events from the Postgres outbox table. LinkedIn failure simulation is no longer part of the product UI after Phase 11.
 
 ## Phase 7: Real GitHub Integration
 
@@ -161,7 +161,7 @@ Implemented status:
 
 - `mcp/github` supports `GITHUB_INTEGRATION_MODE=real` using the GitHub REST API.
 - Real mode fetches repository metadata and recent commits, maps rate-limit/auth/validation errors into the shared error contract, and returns artifact links.
-- Mock mode remains the default for credential-free local development.
+- After Phase 11, real mode is the default runtime mode; mock mode is explicit test/local-contract configuration only.
 - The current `GITHUB_TOKEN` path is for local developer smoke tests only. It is not the production multi-user auth model.
 - The existing worker path stores the GitHub response as the durable `recent_commits` artifact and reuses completed GitHub output during downstream retries.
 
@@ -237,7 +237,7 @@ Implemented status:
 - `apps/api` exposes the legacy direct LinkedIn OAuth start/callback through `POST /connections/linkedin/oauth/start` and `GET /connections/linkedin/oauth/callback`.
 - LinkedIn access and refresh tokens, when returned by LinkedIn, are encrypted in `user_connections` with the existing connection repository.
 - `apps/worker` resolves the user's LinkedIn connection by Saga `userId`, checks for `w_member_social`, refreshes expiring tokens when a refresh token is available, and forwards the current token and author URN to `mcp/linkedin`.
-- `mcp/linkedin` keeps mock draft/publish mode as the default and supports real publish mode when `LINKEDIN_INTEGRATION_MODE=real`.
+- After Phase 11, `mcp/linkedin` defaults to real publish mode; mock publish mode is explicit test/local-contract configuration only.
 - Real LinkedIn publish calls `POST /rest/posts`, maps auth/rate-limit/validation errors into the shared error contract, and stores successful publish artifacts.
 - Real LinkedIn publish requires a Saga step input approval flag. The API exposes `POST /runs/:runId/steps/publish_linkedin_post/approve` to persist approval and enqueue the retry.
 - The simulator includes a LinkedIn connection action and an approval action when a publish step returns `LINKEDIN_APPROVAL_REQUIRED`. After Phase 10, product connection starts use Auth.js provider sign-in in the web app.
@@ -301,6 +301,15 @@ Exit criteria:
 - A workflow run uses real GitHub, Google, and LinkedIn adapters for the current user's connected accounts.
 - Product runtime does not depend on mock MCP responses or manually simulated failures.
 - Tests still cover retry, auth, rate-limit, and idempotency behavior using isolated fakes or controlled test servers.
+
+Implemented status:
+
+- `McpWorkflowExecutor` is the worker/API runtime executor name; old `MockMcp...` exports remain only as compatibility aliases for tests and legacy imports.
+- Worker execution requires user-owned GitHub, Google, and LinkedIn connections by default. Setting `*_REQUIRE_USER_CONNECTION=false` is an explicit test/local-contract override.
+- `mcp/github`, `mcp/google`, and `mcp/linkedin` default to real adapter mode. Setting `*_INTEGRATION_MODE=mock` is an explicit test/local-contract override.
+- Legacy API mock execution and failure simulation endpoints require `ENABLE_LEGACY_MOCK_ENDPOINTS=true`; otherwise they are disabled in product runtime.
+- MCP `/mock/*` inspection, reset, and failure routes require `ENABLE_MCP_MOCK_ENDPOINTS=true`; otherwise they are disabled in product runtime.
+- The web workflow workspace no longer exposes LinkedIn failure toggles, no longer calls `POST /simulate/failure`, and no longer shows simulator/mock labels in the primary product header.
 
 ## Phase 12: OpenAI-Backed Planner and Chat Intent Router
 

@@ -5,6 +5,7 @@ export * from "./execution-queues";
 export * from "./fallback-plan";
 export * from "./google-oauth-client";
 export * from "./linkedin-oauth-client";
+export * from "./mcp-workflow-executor";
 export * from "./mock-mcp-workflow-executor";
 export * from "./saga-repository";
 export * from "./saga-state";

@@ -21,7 +21,7 @@ import { SagaRepository, type SagaRunRecord, type SagaStepRecord } from "./saga-
 
 type JsonRecord = Record<string, JsonValue>;
 
-export interface MockMcpServiceUrls {
+export interface McpServiceUrls {
   github: string;
   linkedin: string;
   google: string;
@@ -38,12 +38,12 @@ interface StepFailure {
   error: ErrorContract;
 }
 
-export class MockMcpExecutionStateError extends Error {}
+export class McpExecutionStateError extends Error {}
 
-export class MockMcpWorkflowExecutor {
+export class McpWorkflowExecutor {
   constructor(
     private readonly sagaRepository: SagaRepository,
-    private readonly urls: MockMcpServiceUrls = mockMcpUrlsFromEnv(),
+    private readonly urls: McpServiceUrls = mcpUrlsFromEnv(),
     private readonly connectionRepository?: ConnectionRepository,
     private readonly googleOAuthClient: GoogleOAuthClient = new GoogleOAuthClient(),
     private readonly linkedInOAuthClient: LinkedInOAuthClient = new LinkedInOAuthClient()
@@ -89,7 +89,7 @@ export class MockMcpWorkflowExecutor {
     const githubStep = findStep(await this.getRequiredRun(runId), "fetch_github_context");
     const github = parseCompletedGitHub(githubStep);
     if (!github) {
-      throw new MockMcpExecutionStateError(`Step ${stepId} cannot run before fetch_github_context completes.`);
+      throw new McpExecutionStateError(`Step ${stepId} cannot run before fetch_github_context completes.`);
     }
 
     if (stepId === "generate_summary") {
@@ -100,7 +100,7 @@ export class MockMcpWorkflowExecutor {
     const summaryStep = findStep(await this.getRequiredRun(runId), "generate_summary");
     const summary = parseCompletedSummary(summaryStep);
     if (!summary) {
-      throw new MockMcpExecutionStateError(`Step ${stepId} cannot run before generate_summary completes.`);
+      throw new McpExecutionStateError(`Step ${stepId} cannot run before generate_summary completes.`);
     }
 
     if (stepId === "publish_linkedin_post") {
@@ -115,7 +115,7 @@ export class MockMcpWorkflowExecutor {
       return this.getRequiredRun(runId);
     }
 
-    throw new MockMcpExecutionStateError(`Unsupported mock MCP step: ${stepId}.`);
+    throw new McpExecutionStateError(`Unsupported MCP workflow step: ${stepId}.`);
   }
 
   async ensureRunIsRunning(run: SagaRunRecord) {
@@ -125,12 +125,12 @@ export class MockMcpWorkflowExecutor {
 
     if (run.status === "READY" || run.status === "PARTIALLY_COMPLETE_RETRYING" || run.status === "WAITING_FOR_USER") {
       await this.sagaRepository.transitionRun(run.id, "RUNNING", {
-        mode: "mock_mcp_workflow_execution"
+        mode: "mcp_workflow_execution"
       });
       return;
     }
 
-    throw new MockMcpExecutionStateError(`Mock MCP workflow execution cannot start from run status ${run.status}.`);
+    throw new McpExecutionStateError(`MCP workflow execution cannot start from run status ${run.status}.`);
   }
 
   private async executeGitHubStep(runId: string): Promise<GitHubRecentCommitsResponse | null> {
@@ -197,7 +197,7 @@ export class MockMcpWorkflowExecutor {
       return credential;
     }
 
-    if (process.env.GITHUB_REQUIRE_USER_CONNECTION === "true") {
+    if (requiresUserConnection("GITHUB_REQUIRE_USER_CONNECTION")) {
       throw new McpToolError({
         code: "GITHUB_CONNECTION_REQUIRED",
         failureMode: "auth_required",
@@ -462,7 +462,7 @@ export class MockMcpWorkflowExecutor {
       return credential;
     }
 
-    if (process.env.LINKEDIN_REQUIRE_USER_CONNECTION === "true") {
+    if (requiresUserConnection("LINKEDIN_REQUIRE_USER_CONNECTION")) {
       throw new McpToolError({
         code: "LINKEDIN_CONNECTION_REQUIRED",
         failureMode: "auth_required",
@@ -523,7 +523,7 @@ export class MockMcpWorkflowExecutor {
       return credential;
     }
 
-    if (process.env.GOOGLE_REQUIRE_USER_CONNECTION === "true") {
+    if (requiresUserConnection("GOOGLE_REQUIRE_USER_CONNECTION")) {
       throw new McpToolError({
         code: "GOOGLE_CONNECTION_REQUIRED",
         failureMode: "auth_required",
@@ -541,7 +541,7 @@ export class MockMcpWorkflowExecutor {
     }
 
     if (step.status === "FAILED" || step.status === "SKIPPED") {
-      throw new MockMcpExecutionStateError(`Step ${step.id} cannot be executed from status ${step.status}.`);
+      throw new McpExecutionStateError(`Step ${step.id} cannot be executed from status ${step.status}.`);
     }
 
     let current = step;
@@ -606,7 +606,7 @@ export class MockMcpWorkflowExecutor {
     }
 
     await this.sagaRepository.transitionRun(runId, nextStatus, {
-      mode: "mock_mcp_workflow_execution",
+      mode: "mcp_workflow_execution",
       error: firstStepError(run)
     });
 
@@ -616,14 +616,14 @@ export class MockMcpWorkflowExecutor {
   private async getRequiredRun(runId: string) {
     const run = await this.sagaRepository.getRun(runId);
     if (!run) {
-      throw new MockMcpExecutionStateError(`Saga run not found: ${runId}`);
+      throw new McpExecutionStateError(`Saga run not found: ${runId}`);
     }
 
     return run;
   }
 }
 
-export function mockMcpUrlsFromEnv(): MockMcpServiceUrls {
+export function mcpUrlsFromEnv(): McpServiceUrls {
   return {
     github: process.env.MCP_GITHUB_URL ?? `http://localhost:${DEFAULT_PORTS.githubMcp}`,
     linkedin: process.env.MCP_LINKEDIN_URL ?? `http://localhost:${DEFAULT_PORTS.linkedinMcp}`,
@@ -631,10 +631,17 @@ export function mockMcpUrlsFromEnv(): MockMcpServiceUrls {
   };
 }
 
+export type MockMcpServiceUrls = McpServiceUrls;
+export {
+  McpExecutionStateError as MockMcpExecutionStateError,
+  McpWorkflowExecutor as MockMcpWorkflowExecutor,
+  mcpUrlsFromEnv as mockMcpUrlsFromEnv
+};
+
 function findStep(run: SagaRunRecord, stepId: string) {
   const step = run.steps.find((candidate) => candidate.id === stepId);
   if (!step) {
-    throw new MockMcpExecutionStateError(`Saga step not found: ${run.id}/${stepId}`);
+    throw new McpExecutionStateError(`Saga step not found: ${run.id}/${stepId}`);
   }
 
   return step;
@@ -657,7 +664,7 @@ function parseCompletedSummary(step: SagaStepRecord): SummaryOutput | null {
   const repoUrl = optionalString(step.output.repoUrl);
   const commitCount = typeof step.output.commitCount === "number" ? step.output.commitCount : undefined;
   if (!summary || !repoUrl || commitCount === undefined) {
-    throw new MockMcpExecutionStateError(`Completed summary step has invalid output: ${step.id}`);
+    throw new McpExecutionStateError(`Completed summary step has invalid output: ${step.id}`);
   }
 
   return {
@@ -749,7 +756,7 @@ function getString(value: JsonValue | undefined, name: string, fallback?: string
     return fallback;
   }
 
-  throw new MockMcpExecutionStateError(`Missing required string input: ${name}`);
+  throw new McpExecutionStateError(`Missing required string input: ${name}`);
 }
 
 function optionalString(value: JsonValue | undefined) {
@@ -766,6 +773,10 @@ function shouldRefreshToken(tokenExpiresAt: string | null) {
   }
 
   return new Date(tokenExpiresAt).getTime() <= Date.now() + 60_000;
+}
+
+function requiresUserConnection(envName: string) {
+  return process.env[envName] !== "false";
 }
 
 function getVisibility(value: JsonValue | undefined) {
@@ -879,9 +890,9 @@ function toMcpError(error: unknown): ErrorContract {
   }
 
   return {
-    code: "MOCK_MCP_WORKFLOW_EXECUTION_FAILED",
+    code: "MCP_WORKFLOW_EXECUTION_FAILED",
     failureMode: "terminal",
-    message: error instanceof Error ? error.message : "Mock MCP workflow execution failed.",
+    message: error instanceof Error ? error.message : "MCP workflow execution failed.",
     raw: {}
   };
 }

@@ -98,6 +98,13 @@ Phase 10 implemented product identity behavior:
 - `apps/web` owns Auth.js session handling for Google, GitHub, LinkedIn, and email-password.
 - Product OAuth client IDs, client secrets, and provider scopes live in `apps/web/.env.local` because Auth.js provider registration runs in the Next.js process.
 - Product provider callback URLs use `http://localhost:3000/api/auth/callback/<provider>`.
+
+Phase 11 implemented runtime cutover behavior:
+
+- `mcp/github`, `mcp/google`, and `mcp/linkedin` default to real adapter mode unless `*_INTEGRATION_MODE=mock` is explicitly set.
+- Worker execution requires user-owned connected accounts unless the corresponding `*_REQUIRE_USER_CONNECTION=false` override is explicitly set for isolated tests.
+- Legacy API mock execution and failure simulation endpoints are disabled unless `ENABLE_LEGACY_MOCK_ENDPOINTS=true`.
+- MCP `/mock/*` inspection/reset/failure routes are disabled unless `ENABLE_MCP_MOCK_ENDPOINTS=true`.
 - LinkedIn sign-in should use the minimal OIDC scope `openid profile email`; `w_member_social` is only for publish-capable LinkedIn connection/reconnect flows after the LinkedIn app has that permission.
 - `app_users` stores the durable user with unique normalized primary email.
 - `auth_provider_accounts` stores exclusive provider account links.
@@ -150,13 +157,13 @@ The Phase 4 mock MCP execution path persists the GitHub response as a `recent_co
 
 Phase 5 worker path:
 
-- `github.read` calls the same mock MCP endpoint.
+- `github.read` calls the same MCP tool endpoint. After Phase 11 the adapter defaults to real mode.
 - The completed GitHub artifact is reused by downstream retries through the persisted step output.
 
 Phase 7 real GitHub path:
 
-- The same `POST /tools/get-recent-commits` endpoint supports `GITHUB_INTEGRATION_MODE=real`.
-- Real mode calls GitHub REST API endpoints for repository metadata and commits.
+- The same `POST /tools/get-recent-commits` endpoint supports real and explicit mock modes.
+- Real mode calls GitHub REST API endpoints for repository metadata and commits and is the Phase 11 default.
 - Real mode maps GitHub rate-limit headers into the shared error contract as `GITHUB_RATE_LIMIT` with `failureMode: "retryable"`.
 - Auth and permission failures map to `auth_required`.
 - Missing repositories or invalid inputs map to `validation_failed`.
@@ -166,7 +173,7 @@ Phase 7 real GitHub path:
 
 Local credentials:
 
-- Put `GITHUB_INTEGRATION_MODE=real` and `GITHUB_TOKEN=<token>` in `mcp/github/.env.local`.
+- Put `GITHUB_INTEGRATION_MODE=real` in `mcp/github/.env.local` or omit it, because real mode is the Phase 11 default. `GITHUB_TOKEN=<token>` is optional for adapter smoke tests.
 - Public repositories can be read without a token, but unauthenticated GitHub REST calls have low limits.
 - Private repositories require token access to repository contents.
 - This local token path is for developer smoke tests only. The production GitHub path should use a per-user connected GitHub account once Phase 7.5 is implemented.
@@ -209,13 +216,13 @@ The Phase 4 mock MCP execution path persists the Google response as a `sheet_row
 
 Phase 5 worker path:
 
-- `google.sheet` calls the same mock MCP endpoint.
+- `google.sheet` calls the same MCP tool endpoint. After Phase 11 the adapter defaults to real mode.
 - Google logging waits until LinkedIn has reached a stable status (`published`, retryable, auth-required, failed, or skipped) so the row does not record a premature `pending` value.
 - Retry jobs do not re-run a completed Google step, so the durable artifact remains single-row per workflow.
 
 Phase 8 real Google Sheets path:
 
-- The same `POST /tools/upsert-milestone` endpoint supports `GOOGLE_INTEGRATION_MODE=real`.
+- The same `POST /tools/upsert-milestone` endpoint supports real and explicit mock modes. Real mode is the Phase 11 default.
 - Real mode requires a spreadsheet ID from the Saga step input or `GOOGLE_SHEETS_SPREADSHEET_ID`.
 - The default worksheet is `Milestones`, configurable with `GOOGLE_SHEETS_WORKSHEET_NAME` or request `worksheetName`.
 - The adapter reads `A:I`, ensures the expected header row exists, searches column A for `workflowId`, updates the matching row, and appends only when no matching row exists.
@@ -224,7 +231,7 @@ Phase 8 real Google Sheets path:
 
 Local credentials:
 
-- Put `GOOGLE_INTEGRATION_MODE=real` in `mcp/google/.env.local`.
+- Put `GOOGLE_INTEGRATION_MODE=real` in `mcp/google/.env.local` or omit it, because real mode is the Phase 11 default.
 - For user workflows, connect Google through the simulator and keep `GOOGLE_REQUIRE_USER_CONNECTION=true` in `apps/worker/.env.local`.
 - `GOOGLE_ACCESS_TOKEN` is allowed only for local adapter smoke tests, not as the product authorization model.
 
@@ -233,9 +240,9 @@ Local credentials:
 Initial capabilities:
 
 - Generate professional post text.
-- Save a draft in mock mode.
-- Simulate publish success.
-- Simulate rate-limit, timeout, and auth errors.
+- Save a local draft.
+- Publish to LinkedIn only after explicit approval in real mode.
+- Simulate rate-limit, timeout, and auth errors only in explicit mock test mode.
 
 Phase 4 mock endpoints:
 
@@ -247,13 +254,13 @@ GET http://localhost:5102/mock/failures
 POST http://localhost:5102/mock/reset
 ```
 
-The mock publish endpoint is idempotent by `idempotencyKey`. Failure simulation supports `rate_limit`, `timeout`, `auth_required`, and `terminal`.
+The mock publish endpoint is idempotent by `idempotencyKey`. Failure simulation supports `rate_limit`, `timeout`, `auth_required`, and `terminal`. After Phase 11, `/mock/*` routes require `ENABLE_MCP_MOCK_ENDPOINTS=true`.
 
 The Phase 4 mock MCP execution path stores LinkedIn drafts as `linkedin_draft` artifacts and successful mock publishes as `linkedin_post` artifacts. Retryable failures move the LinkedIn Saga step to `RETRY_SCHEDULED`; auth failures move it to `WAITING_FOR_AUTH`.
 
 Phase 5 worker path:
 
-- `linkedin.publish` calls the same mock MCP endpoints.
+- `linkedin.publish` calls the same MCP tool endpoints. After Phase 11 the adapter defaults to real mode.
 - Retryable failures schedule a BullMQ delayed retry job derived from the step idempotency key.
 - When max attempts are reached, the step moves to `FAILED` with dead-letter metadata in the persisted error payload.
 
@@ -267,7 +274,7 @@ Production behavior:
 
 Phase 9 real LinkedIn path:
 
-- Set `LINKEDIN_INTEGRATION_MODE=real` in `mcp/linkedin/.env.local`.
+- Set `LINKEDIN_INTEGRATION_MODE=real` in `mcp/linkedin/.env.local` or omit it, because real mode is the Phase 11 default.
 - Connect LinkedIn through the simulator with `openid profile w_member_social`.
 - Start a workflow for the same `userId`.
 - If the publish step requires approval, click `Approve publish` in the simulator retry timeline.

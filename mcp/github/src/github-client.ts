@@ -226,7 +226,7 @@ export class GitHubRecentCommitsService {
 }
 
 export function githubServiceConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GitHubServiceConfig {
-  const mode = env.GITHUB_INTEGRATION_MODE === "real" ? "real" : "mock";
+  const mode = env.GITHUB_INTEGRATION_MODE === "mock" ? "mock" : "real";
   return {
     mode,
     token: env.GITHUB_TOKEN || env.GITHUB_PAT,

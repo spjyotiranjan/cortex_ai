@@ -139,7 +139,7 @@ curl -X POST http://localhost:4000/commands \
 
 The Phase 3 API stores the deterministic flagship plan synchronously, so the response status is expected to be `READY`.
 
-Use the returned `runId` to read or complete the state-only mock execution:
+Use the returned `runId` to read the run. To use the legacy state-only mock execution endpoint, start the API with `ENABLE_LEGACY_MOCK_ENDPOINTS=true`:
 
 ```bash
 curl http://localhost:4000/runs/<runId>
@@ -158,7 +158,14 @@ This opt-in test creates isolated Saga runs, verifies persisted steps, idempoten
 
 ## Phase 4 Mock MCP Smoke Test
 
-After `npm run dev` is running, verify the mock platform boundaries directly.
+Phase 11 defaults MCP services to real adapter mode. To run these historical Phase 4 mock contract checks, set the relevant service env before starting `npm run dev`:
+
+```text
+GITHUB_INTEGRATION_MODE=mock
+GOOGLE_INTEGRATION_MODE=mock
+LINKEDIN_INTEGRATION_MODE=mock
+ENABLE_MCP_MOCK_ENDPOINTS=true
+```
 
 GitHub recent commits:
 
@@ -180,9 +187,10 @@ curl -X POST http://localhost:5102/tools/publish-post \
   -d "{\"runId\":\"run_demo\",\"idempotencyKey\":\"run:run_demo:step:publish_linkedin_post:action:publish_post\",\"postText\":\"Completed the core authentication module for CORTEX AI.\"}"
 ```
 
-LinkedIn failure simulation:
+LinkedIn failure simulation for explicit mock tests only:
 
 ```bash
+set ENABLE_MCP_MOCK_ENDPOINTS=true
 curl -X POST http://localhost:5102/mock/failures \
   -H "Content-Type: application/json" \
   -d "{\"mode\":\"rate_limit\",\"enabled\":true,\"failNextOnly\":true}"
@@ -204,7 +212,7 @@ Call the same request twice and expect the second response to return `action: "u
 
 After Postgres is running, migrations are applied, and `npm run dev` has started the API and MCP services, create a run with `POST /commands` as shown in the Phase 3 smoke test.
 
-Then execute the real mock MCP path:
+Then execute the legacy mock MCP path. This requires `ENABLE_LEGACY_MOCK_ENDPOINTS=true` on `apps/api`:
 
 ```bash
 curl -X POST http://localhost:4000/runs/<runId>/mock-mcp-execution
@@ -328,10 +336,11 @@ curl -X POST http://localhost:4000/runs/<runId>/steps/publish_linkedin_post/retr
 The direct Phase 4 endpoint remains available for comparison:
 
 ```bash
+set ENABLE_LEGACY_MOCK_ENDPOINTS=true
 curl -X POST http://localhost:4000/runs/<runId>/mock-mcp-execution
 ```
 
-Use the Phase 5 queue path when validating worker retries and idempotency.
+Use the worker queue path when validating product execution, retries, and idempotency. Legacy mock execution endpoints are disabled unless `ENABLE_LEGACY_MOCK_ENDPOINTS=true`.
 
 ## Phase 6 Simulator UI
 
@@ -341,22 +350,20 @@ After Postgres, Redis, migrations, and `npm run dev` are running, open:
 http://localhost:3000
 ```
 
-The simulator uses real service calls:
+The workflow workspace uses real service calls:
 
 - `POST http://localhost:4000/commands` to create and queue a Saga run.
 - `GET http://localhost:4000/runs/<runId>` to poll durable run state.
 - `GET http://localhost:4000/runs/<runId>/events` to stream Postgres outbox events with SSE.
-- `GET http://localhost:4000/simulate/failure` to read current LinkedIn mock failure state.
-- `POST http://localhost:4000/simulate/failure` to configure LinkedIn mock failures through the API boundary.
 - `POST http://localhost:4000/runs/<runId>/steps/<stepId>/retry` to manually retry eligible waiting or retryable steps.
+- `POST http://localhost:4000/runs/<runId>/steps/<stepId>/approve` to approve a blocked LinkedIn publish step.
 
-To simulate a LinkedIn rate-limit from the UI:
+After Phase 11, the product UI no longer exposes LinkedIn failure toggles. Failure simulation is available only for isolated legacy/local mock tests by setting both flags below before starting services:
 
-1. Set failure mode to `rate_limit`.
-2. Keep `Enabled` checked.
-3. Keep `Fail next publish only` checked.
-4. Apply the failure setting.
-5. Run the flagship workflow.
+```text
+ENABLE_LEGACY_MOCK_ENDPOINTS=true
+ENABLE_MCP_MOCK_ENDPOINTS=true
+```
 
 Expected outcome:
 
@@ -411,7 +418,7 @@ Expected real-mode response:
 - `commits` contains real recent commits with GitHub commit URLs.
 - `rateLimit` contains GitHub REST API rate-limit metadata when GitHub returns those headers.
 
-To run the full worker path with real GitHub data, set the simulator or `POST /commands` context to the same `repoOwner`, `repoName`, and `branch`. The `fetch_github_context` step stores the real GitHub response as the durable `recent_commits` artifact, and downstream retries reuse that completed step output.
+To run the full worker path with real GitHub data, set the workflow workspace or `POST /commands` context to the same `repoOwner`, `repoName`, and `branch`. The `fetch_github_context` step stores the real GitHub response as the durable `recent_commits` artifact, and downstream retries reuse that completed step output.
 
 ## Phase 7.5 GitHub User Connections
 
@@ -469,7 +476,7 @@ Restart `npm run dev`, open `http://localhost:3000`, and sign in with GitHub or 
 
 After GitHub redirects back:
 
-- The simulator shows the connected GitHub username.
+- The workflow workspace shows the connected GitHub username.
 - Product `POST /commands` calls use the Auth.js session user and let the worker resolve that user's GitHub token.
 - `mcp/github` receives the user's token on the current request.
 - If `GITHUB_REQUIRE_USER_CONNECTION=true` and no GitHub connection exists, the GitHub step enters `WAITING_FOR_AUTH` and the run becomes `WAITING_FOR_USER`.
@@ -593,7 +600,7 @@ Expected real LinkedIn outcome:
 
 - The LinkedIn draft step always remains safe and local.
 - The first real publish attempt without approval returns `LINKEDIN_APPROVAL_REQUIRED`, the step enters `WAITING_FOR_AUTH`, and the run becomes `WAITING_FOR_USER`.
-- The simulator retry timeline shows `Approve publish` for that step.
+- The workflow workspace retry timeline shows `Approve publish` for that step.
 - Clicking `Approve publish` calls `POST /runs/:runId/steps/publish_linkedin_post/approve`, persists `approved: true`, and queues the retry.
 - The approved retry sends the user's LinkedIn token and author URN to `mcp/linkedin`, which calls `POST /rest/posts`.
 - If `LINKEDIN_REQUIRE_USER_CONNECTION=true` and no LinkedIn connection exists, the LinkedIn step enters `WAITING_FOR_AUTH` and the run becomes `WAITING_FOR_USER`.
@@ -601,6 +608,18 @@ Expected real LinkedIn outcome:
 For the legacy direct API flow only, configure `apps/api/.env.local` with `LINKEDIN_OAUTH_CLIENT_ID`, `LINKEDIN_OAUTH_CLIENT_SECRET`, `LINKEDIN_OAUTH_CALLBACK_URL=http://localhost:4000/connections/linkedin/oauth/callback`, `WEB_URL`, and `CONNECTION_ALLOWED_REDIRECT_ORIGINS`, then call `POST /connections/linkedin/oauth/start` directly.
 
 For local adapter smoke tests only, `mcp/linkedin/.env.local` can use `LINKEDIN_ACCESS_TOKEN` and `LINKEDIN_AUTHOR_URN` instead of a per-user connection. Production-like runs should use user-owned connections.
+
+## Phase 11 Runtime Defaults
+
+Phase 11 product-path development assumes:
+
+- `GITHUB_INTEGRATION_MODE=real`, `GOOGLE_INTEGRATION_MODE=real`, and `LINKEDIN_INTEGRATION_MODE=real`.
+- `GITHUB_REQUIRE_USER_CONNECTION=true`, `GOOGLE_REQUIRE_USER_CONNECTION=true`, and `LINKEDIN_REQUIRE_USER_CONNECTION=true`.
+- The signed-in user has connected GitHub, Google, and LinkedIn before starting a workflow.
+- Legacy mock endpoints remain disabled unless a test explicitly sets `ENABLE_LEGACY_MOCK_ENDPOINTS=true`.
+- MCP `/mock/*` routes remain disabled unless a contract test explicitly sets `ENABLE_MCP_MOCK_ENDPOINTS=true`.
+
+For normal manual testing, use `http://localhost:3000`, sign in, connect all required providers, enter a real repo and Sheet ID, run the workflow, approve the LinkedIn publish step when it waits for approval, and verify the final artifacts in the Saga state.
 
 ## Development Safety
 

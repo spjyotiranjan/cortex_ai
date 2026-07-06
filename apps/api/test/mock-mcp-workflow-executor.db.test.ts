@@ -63,6 +63,7 @@ describeDb("MockMcpWorkflowExecutor Postgres integration", () => {
   let database: Database;
   let repository: SagaRepository;
   let servers: MockMcpServers;
+  let previousRequireConnectionEnv: Record<string, string | undefined>;
   const runIds: string[] = [];
 
   beforeAll(async () => {
@@ -72,11 +73,20 @@ describeDb("MockMcpWorkflowExecutor Postgres integration", () => {
   });
 
   beforeEach(async () => {
+    previousRequireConnectionEnv = {
+      GITHUB_REQUIRE_USER_CONNECTION: process.env.GITHUB_REQUIRE_USER_CONNECTION,
+      GOOGLE_REQUIRE_USER_CONNECTION: process.env.GOOGLE_REQUIRE_USER_CONNECTION,
+      LINKEDIN_REQUIRE_USER_CONNECTION: process.env.LINKEDIN_REQUIRE_USER_CONNECTION
+    };
+    process.env.GITHUB_REQUIRE_USER_CONNECTION = "false";
+    process.env.GOOGLE_REQUIRE_USER_CONNECTION = "false";
+    process.env.LINKEDIN_REQUIRE_USER_CONNECTION = "false";
     servers = await startMockMcpServers();
   });
 
   afterEach(async () => {
     await servers.close();
+    restoreEnv(previousRequireConnectionEnv);
 
     for (const runId of runIds.splice(0)) {
       await database.query("DELETE FROM saga_runs WHERE id = $1", [runId]);
@@ -180,6 +190,17 @@ describeDb("MockMcpWorkflowExecutor Postgres integration", () => {
     return runId;
   }
 });
+
+function restoreEnv(values: Record<string, string | undefined>) {
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) {
+      delete process.env[key];
+      continue;
+    }
+
+    process.env[key] = value;
+  }
+}
 
 async function requirePhase3Schema(database: Database) {
   const result = await database.query<SchemaCheckRow>(`

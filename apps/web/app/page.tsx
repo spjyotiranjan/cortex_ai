@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getProviders, signIn, signOut, useSession } from "next-auth/react";
-import type { LinkedInFailureMode, Platform, SagaRunStatus, SagaStepStatus } from "@cortex/shared";
+import type { Platform, SagaRunStatus, SagaStepStatus } from "@cortex/shared";
 
 const API_BASE_URL = "/api/cortex";
 
@@ -10,10 +10,10 @@ const DEFAULT_COMMAND =
   "I just finished the core authentication module for CORTEX AI on GitHub. Summarize my progress, post a professional update to LinkedIn, and log the milestone in my tracking sheet.";
 
 const INITIAL_CONTEXT = {
-  repoOwner: "example",
-  repoName: "cortex-ai",
+  repoOwner: "",
+  repoName: "",
   branch: "main",
-  spreadsheetId: "sheet_simulator"
+  spreadsheetId: ""
 };
 
 type JsonRecord = Record<string, unknown>;
@@ -69,13 +69,6 @@ interface SagaEvent {
   payload: JsonRecord;
 }
 
-interface FailureSimulationState {
-  platform: "linkedin";
-  mode: LinkedInFailureMode;
-  enabled: boolean;
-  failNextOnly: boolean;
-}
-
 interface UserConnectionView {
   id: string;
   userId: string;
@@ -103,8 +96,6 @@ const platformLabels: Record<Platform, string> = {
   google: "Google Sheets"
 };
 
-const failureModes: LinkedInFailureMode[] = ["none", "rate_limit", "timeout", "auth_required", "terminal"];
-
 const retryableStatuses: SagaStepStatus[] = ["RETRY_SCHEDULED", "WAITING_FOR_AUTH", "WAITING_FOR_USER", "QUEUED"];
 
 const oauthProviderOptions: Array<{ id: "github" | "google" | "linkedin"; label: string }> = [
@@ -127,16 +118,9 @@ export default function Home() {
   const [run, setRun] = useState<SagaRunView | null>(null);
   const [events, setEvents] = useState<SagaEvent[]>([]);
   const [selection, setSelection] = useState<InspectorSelection | null>(null);
-  const [failureState, setFailureState] = useState<FailureSimulationState>({
-    platform: "linkedin",
-    mode: "none",
-    enabled: false,
-    failNextOnly: false
-  });
   const [eventStreamStatus, setEventStreamStatus] = useState("idle");
   const [connections, setConnections] = useState<UserConnectionView[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isApplyingFailure, setIsApplyingFailure] = useState(false);
   const [connectingPlatform, setConnectingPlatform] = useState<"github" | "google" | "linkedin" | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
@@ -151,12 +135,6 @@ export default function Home() {
   const refreshConnections = useCallback(async () => {
     const response = await requestJson<ConnectionsResponse>("/connections");
     setConnections(response.connections);
-  }, []);
-
-  useEffect(() => {
-    void requestJson<FailureSimulationState>("/simulate/failure")
-      .then(setFailureState)
-      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -287,6 +265,12 @@ export default function Home() {
       return;
     }
 
+    const validatedContext = workflowContextOrError(context);
+    if (!validatedContext.ok) {
+      setErrorMessage(validatedContext.message);
+      return;
+    }
+
     setIsSubmitting(true);
     setErrorMessage(null);
     setConnectionNotice(null);
@@ -299,7 +283,7 @@ export default function Home() {
         body: JSON.stringify({
           userId: sessionUserId,
           command,
-          context
+          context: validatedContext.context
         })
       });
 
@@ -310,32 +294,6 @@ export default function Home() {
     } finally {
       setIsSubmitting(false);
     }
-  }
-
-  async function applyFailure(nextState = failureState) {
-    setIsApplyingFailure(true);
-    setErrorMessage(null);
-
-    try {
-      const response = await requestJson<FailureSimulationState>("/simulate/failure", {
-        method: "POST",
-        body: JSON.stringify(nextState)
-      });
-      setFailureState(response);
-    } catch (error) {
-      setErrorMessage(messageForError(error));
-    } finally {
-      setIsApplyingFailure(false);
-    }
-  }
-
-  async function clearFailure() {
-    await applyFailure({
-      platform: "linkedin",
-      mode: "none",
-      enabled: false,
-      failNextOnly: false
-    });
   }
 
   async function retryStep(stepId: string) {
@@ -521,8 +479,8 @@ export default function Home() {
     <main className="app-shell">
       <section className="top-bar">
         <div>
-          <p className="eyebrow">CORTEX AI Simulator</p>
-          <h1>Mock workflow control room</h1>
+          <p className="eyebrow">CORTEX AI</p>
+          <h1>Workflow workspace</h1>
         </div>
         <div className="run-summary">
           <span>{session.user?.primaryEmail ?? session.user?.email}</span>
@@ -564,11 +522,11 @@ export default function Home() {
           <div className="context-grid">
             <label>
               Repo owner
-              <input value={context.repoOwner} onChange={(event) => setContextValue("repoOwner", event.target.value)} />
+              <input placeholder="your-github-owner" value={context.repoOwner} onChange={(event) => setContextValue("repoOwner", event.target.value)} />
             </label>
             <label>
               Repo name
-              <input value={context.repoName} onChange={(event) => setContextValue("repoName", event.target.value)} />
+              <input placeholder="your-repository" value={context.repoName} onChange={(event) => setContextValue("repoName", event.target.value)} />
             </label>
             <label>
               Branch
@@ -576,67 +534,10 @@ export default function Home() {
             </label>
             <label>
               Sheet ID
-              <input value={context.spreadsheetId} onChange={(event) => setContextValue("spreadsheetId", event.target.value)} />
+              <input placeholder="Google Sheet ID" value={context.spreadsheetId} onChange={(event) => setContextValue("spreadsheetId", event.target.value)} />
             </label>
           </div>
         </form>
-
-        <section className="failure-panel">
-          <div className="section-heading">
-            <h2>LinkedIn failure</h2>
-            <button className="secondary-button" disabled={isApplyingFailure} onClick={() => void clearFailure()} type="button">
-              Clear
-            </button>
-          </div>
-          <label>
-            Failure mode
-            <select
-              value={failureState.mode}
-              onChange={(event) => {
-                const mode = event.target.value as LinkedInFailureMode;
-                setFailureState((current) => ({
-                  ...current,
-                  mode,
-                  enabled: mode !== "none",
-                  failNextOnly: mode === "rate_limit" || mode === "timeout"
-                }));
-              }}
-            >
-              {failureModes.map((mode) => (
-                <option key={mode} value={mode}>
-                  {mode}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="toggle-row">
-            <label className="inline-control">
-              <input
-                checked={failureState.enabled}
-                onChange={(event) => setFailureState((current) => ({ ...current, enabled: event.target.checked }))}
-                type="checkbox"
-              />
-              Enabled
-            </label>
-            <label className="inline-control">
-              <input
-                checked={failureState.failNextOnly}
-                onChange={(event) => setFailureState((current) => ({ ...current, failNextOnly: event.target.checked }))}
-                type="checkbox"
-              />
-              Fail next publish only
-            </label>
-          </div>
-          <button className="primary-button full-width" disabled={isApplyingFailure} onClick={() => void applyFailure()} type="button">
-            {isApplyingFailure ? "Applying..." : "Apply failure setting"}
-          </button>
-          <div className="failure-state">
-            <span className={failureState.enabled ? "dot warning" : "dot ok"} />
-            <span>
-              {failureState.enabled ? `${failureState.mode} active` : "No LinkedIn failure active"}
-            </span>
-          </div>
-        </section>
       </section>
 
       <section className="connection-panel">
@@ -1032,6 +933,31 @@ function authorizationParamsForPlatform(platform: "github" | "google" | "linkedi
   }
 
   return undefined;
+}
+
+function workflowContextOrError(context: typeof INITIAL_CONTEXT):
+  | { ok: true; context: typeof INITIAL_CONTEXT }
+  | { ok: false; message: string } {
+  const nextContext = {
+    repoOwner: context.repoOwner.trim(),
+    repoName: context.repoName.trim(),
+    branch: context.branch.trim() || "main",
+    spreadsheetId: context.spreadsheetId.trim()
+  };
+
+  if (!nextContext.repoOwner) {
+    return { ok: false, message: "Add a GitHub repo owner before starting a run." };
+  }
+
+  if (!nextContext.repoName) {
+    return { ok: false, message: "Add a GitHub repo name before starting a run." };
+  }
+
+  if (!nextContext.spreadsheetId) {
+    return { ok: false, message: "Add a Google Sheet ID before starting a run." };
+  }
+
+  return { ok: true, context: nextContext };
 }
 
 function needsLinkedInApproval(step: SagaStepView) {

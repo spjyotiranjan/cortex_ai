@@ -34,11 +34,21 @@ server.post("/tools/upsert-milestone", async (request, reply) => {
   }
 });
 
-server.get("/mock/rows", async () => ({
-  rows: googleService.listMockRows()
-}));
+server.get("/mock/rows", async (_request, reply) => {
+  if (!mcpMockEndpointsEnabled()) {
+    return reply.status(404).send(mockEndpointDisabledResponse());
+  }
 
-server.post("/mock/reset", async () => {
+  return {
+    rows: googleService.listMockRows()
+  };
+});
+
+server.post("/mock/reset", async (_request, reply) => {
+  if (!mcpMockEndpointsEnabled()) {
+    return reply.status(404).send(mockEndpointDisabledResponse());
+  }
+
   googleService.resetMockRows();
 
   return {
@@ -64,4 +74,17 @@ function googleCredentialFromHeaders(headers: Record<string, string | string[] |
 
 function firstHeader(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
+}
+
+function mcpMockEndpointsEnabled() {
+  return process.env.ENABLE_MCP_MOCK_ENDPOINTS === "true";
+}
+
+function mockEndpointDisabledResponse() {
+  return {
+    code: "MCP_MOCK_ENDPOINT_DISABLED",
+    failureMode: "validation_failed",
+    message: "Mock MCP endpoints are disabled for product runtime.",
+    raw: {}
+  };
 }

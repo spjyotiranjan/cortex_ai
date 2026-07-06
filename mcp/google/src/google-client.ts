@@ -232,7 +232,7 @@ export class GoogleSheetsMilestoneService {
 
 export function googleSheetsServiceConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GoogleSheetsServiceConfig {
   return {
-    mode: env.GOOGLE_INTEGRATION_MODE === "real" ? "real" : "mock",
+    mode: env.GOOGLE_INTEGRATION_MODE === "mock" ? "mock" : "real",
     accessToken: env.GOOGLE_ACCESS_TOKEN,
     apiBaseUrl: env.GOOGLE_SHEETS_API_BASE_URL ?? DEFAULT_GOOGLE_SHEETS_API_BASE_URL,
     spreadsheetId: env.GOOGLE_SHEETS_SPREADSHEET_ID,

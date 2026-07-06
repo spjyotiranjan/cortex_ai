@@ -50,9 +50,19 @@ server.post("/tools/publish-post", async (request, reply) => {
   }
 });
 
-server.get("/mock/failures", async () => linkedInService.getFailureConfig());
+server.get("/mock/failures", async (_request, reply) => {
+  if (!mcpMockEndpointsEnabled()) {
+    return reply.status(404).send(mockEndpointDisabledResponse());
+  }
+
+  return linkedInService.getFailureConfig();
+});
 
 server.post("/mock/failures", async (request, reply) => {
+  if (!mcpMockEndpointsEnabled()) {
+    return reply.status(404).send(mockEndpointDisabledResponse());
+  }
+
   const parsed = MockFailureConfigSchema.safeParse(request.body);
   if (!parsed.success) {
     return reply.status(400).send({
@@ -66,7 +76,11 @@ server.post("/mock/failures", async (request, reply) => {
   return linkedInService.setFailureConfig(parsed.data);
 });
 
-server.post("/mock/reset", async () => {
+server.post("/mock/reset", async (_request, reply) => {
+  if (!mcpMockEndpointsEnabled()) {
+    return reply.status(404).send(mockEndpointDisabledResponse());
+  }
+
   linkedInService.resetMockState();
 
   return {
@@ -93,4 +107,17 @@ function linkedInCredentialFromHeaders(headers: Record<string, string | string[]
 
 function firstHeader(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
+}
+
+function mcpMockEndpointsEnabled() {
+  return process.env.ENABLE_MCP_MOCK_ENDPOINTS === "true";
+}
+
+function mockEndpointDisabledResponse() {
+  return {
+    code: "MCP_MOCK_ENDPOINT_DISABLED",
+    failureMode: "validation_failed",
+    message: "Mock MCP endpoints are disabled for product runtime.",
+    raw: {}
+  };
 }

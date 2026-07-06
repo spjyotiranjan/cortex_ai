@@ -11,13 +11,14 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 - Phase 3 Saga persistence is implemented.
 - Phase 4 mock MCP behavior is implemented.
 - Phase 5 BullMQ worker execution is implemented for the mock MCP workflow path.
-- Phase 6 simulator UI and API event streams are implemented for the mock workflow path.
+- Phase 6 simulator UI and API event streams are implemented; Phase 11 removed user-facing mock failure controls from the product path.
 - Phase 7 real GitHub read integration is implemented behind the GitHub MCP boundary.
 - Phase 7.5 GitHub user-owned connection/OAuth foundation is implemented.
 - Phase 8 real Google Sheets integration is implemented behind the Google MCP boundary.
 - Phase 9 LinkedIn OAuth, real adapter mode, and approval-gated publishing are implemented.
 - Phase 10 Auth.js sessions and durable product user identity are implemented.
-- Next roadmap: Phase 11 real runtime cutover and mock retirement, Phase 12 OpenAI-backed planner and chat intent routing, Phase 13 full-plan approval for side-effecting execution, Phase 14 chat-first UI, Phase 15 user knowledge graph plus pgvector memory, Phase 16 general current-platform execution and Q&A, Phase 17 hardening/deployment.
+- Phase 11 real runtime cutover and mock retirement is implemented for product runtime defaults.
+- Next roadmap: Phase 12 OpenAI-backed planner and chat intent routing, Phase 13 full-plan approval for side-effecting execution, Phase 14 chat-first UI, Phase 15 user knowledge graph plus pgvector memory, Phase 16 general current-platform execution and Q&A, Phase 17 hardening/deployment.
 
 ## Directory Tree
 
@@ -117,6 +118,7 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   |   +-- fallback-plan.ts
 |   |   |   +-- google-oauth-client.ts
 |   |   |   +-- linkedin-oauth-client.ts
+|   |   |   +-- mcp-workflow-executor.ts
 |   |   |   +-- mock-mcp-workflow-executor.ts
 |   |   |   +-- saga-repository.ts
 |   |   |   +-- saga-state.ts
@@ -167,13 +169,9 @@ GET /me/connections
 POST /commands
 GET /runs/:runId
 GET /runs/:runId/events
-POST /runs/:runId/mock-execution
-POST /runs/:runId/mock-mcp-execution
 POST /runs/:runId/queue
 POST /runs/:runId/steps/:stepId/retry
 POST /runs/:runId/steps/:stepId/approve
-GET /simulate/failure
-POST /simulate/failure
 GET /connections
 POST /connections/github/oauth/start
 GET /connections/github/oauth/callback
@@ -185,18 +183,25 @@ GET /connections/:connectionId/health
 DELETE /connections/:connectionId
 ```
 
+Legacy mock-only endpoints, disabled unless `ENABLE_LEGACY_MOCK_ENDPOINTS=true`:
+
+```http
+POST /runs/:runId/mock-execution
+POST /runs/:runId/mock-mcp-execution
+GET /simulate/failure
+POST /simulate/failure
+```
+
 Notes:
 
 - `POST /commands` validates `UserCommand`, creates a Saga run, stores the deterministic flagship fallback plan, and enqueues `saga.control` for worker execution.
 - `GET /runs/:runId` returns durable Postgres-backed run state and step state.
-- `POST /runs/:runId/mock-execution` is a Phase 3 state-only smoke endpoint. It does not call Redis, BullMQ, MCP services, or real platform APIs.
-- `POST /runs/:runId/mock-mcp-execution` is the Phase 4 mock end-to-end endpoint. It calls the GitHub, LinkedIn, and Google MCP mock services directly from the API and remains as a temporary smoke path. The Phase 5 worker queue path is the primary execution path.
+- `POST /runs/:runId/mock-execution` and `POST /runs/:runId/mock-mcp-execution` are legacy smoke endpoints and are disabled by default in Phase 11 product runtime.
 - `POST /runs/:runId/queue` enqueues an existing persisted run into `saga.control`.
 - `POST /runs/:runId/steps/:stepId/retry` manually queues a retryable or waiting step.
 - `POST /runs/:runId/steps/:stepId/approve` persists explicit approval for `publish_linkedin_post` and queues the retry.
 - `GET /runs/:runId/events` streams Postgres outbox events as Server-Sent Events.
-- `GET /simulate/failure` reads the current LinkedIn mock failure setting through the API boundary.
-- `POST /simulate/failure` updates the LinkedIn mock failure setting through the API boundary.
+- `GET /simulate/failure` and `POST /simulate/failure` are legacy failure simulation endpoints and are disabled by default in Phase 11 product runtime.
 - `GET /connections` lists a user's platform connections.
 - `POST /connections/github/oauth/start` starts the legacy direct API GitHub OAuth flow.
 - `GET /connections/github/oauth/callback` completes the legacy direct API GitHub OAuth flow and stores an encrypted user token.
@@ -217,7 +222,7 @@ POST /api/auth/connect/:provider
 GET/POST/DELETE /api/cortex/*
 ```
 
-The Phase 10 web app uses Auth.js sessions, signs in through Google/GitHub/LinkedIn/email-password, connects providers through a signed `/api/auth/connect/:provider` intent before Auth.js OAuth, and proxies authenticated product API calls through `/api/cortex/*`. Product OAuth provider env vars are loaded by `apps/web`; the direct API OAuth endpoints above are transitional smoke-test surfaces. The simulator workspace submits commands to `apps/api`, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, configures LinkedIn mock failures through `POST /simulate/failure`, can manually retry eligible steps, and can approve a blocked LinkedIn publish step.
+The Phase 11 web app uses Auth.js sessions, signs in through Google/GitHub/LinkedIn/email-password, connects providers through a signed `/api/auth/connect/:provider` intent before Auth.js OAuth, and proxies authenticated product API calls through `/api/cortex/*`. Product OAuth provider env vars are loaded by `apps/web`; the direct API OAuth endpoints above are transitional smoke-test surfaces. The workflow workspace submits commands to `apps/api`, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, can manually retry eligible steps, and can approve a blocked LinkedIn publish step. The user-facing LinkedIn failure toggle has been removed.
 
 ### `apps/worker` on port `4100`
 
@@ -248,20 +253,25 @@ Implemented operations:
 
 ```http
 POST http://localhost:5101/tools/get-recent-commits
-GET  http://localhost:5101/mock/cache
 
 POST http://localhost:5102/tools/draft-post
 POST http://localhost:5102/tools/publish-post
+
+POST http://localhost:5103/tools/upsert-milestone
+```
+
+Legacy mock inspection/reset endpoints, disabled unless `ENABLE_MCP_MOCK_ENDPOINTS=true`:
+
+```http
+GET  http://localhost:5101/mock/cache
 GET  http://localhost:5102/mock/failures
 POST http://localhost:5102/mock/failures
 POST http://localhost:5102/mock/reset
-
-POST http://localhost:5103/tools/upsert-milestone
 GET  http://localhost:5103/mock/rows
 POST http://localhost:5103/mock/reset
 ```
 
-The GitHub MCP service supports mock mode by default and real GitHub REST API mode when `GITHUB_INTEGRATION_MODE=real` is configured. The Google MCP service supports mock mode by default and real Google Sheets API mode when `GOOGLE_INTEGRATION_MODE=real` is configured. The LinkedIn MCP service supports mock mode by default and real LinkedIn REST API publish mode when `LINKEDIN_INTEGRATION_MODE=real` is configured. Process-level tokens are local developer smoke-test paths only; production should use user-owned connected accounts.
+The GitHub, Google, and LinkedIn MCP services default to real adapter mode after Phase 11. Set `GITHUB_INTEGRATION_MODE=mock`, `GOOGLE_INTEGRATION_MODE=mock`, or `LINKEDIN_INTEGRATION_MODE=mock` only for isolated tests or local contract checks. Worker product execution requires user-owned connected accounts by default; process-level tokens are local adapter smoke-test paths only.
 
 ## Planned Product Direction
 

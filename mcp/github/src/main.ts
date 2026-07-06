@@ -34,9 +34,15 @@ server.post("/tools/get-recent-commits", async (request, reply) => {
   }
 });
 
-server.get("/mock/cache", async () => ({
-  entries: githubService.listCacheEntries()
-}));
+server.get("/mock/cache", async (_request, reply) => {
+  if (!mcpMockEndpointsEnabled()) {
+    return reply.status(404).send(mockEndpointDisabledResponse());
+  }
+
+  return {
+    entries: githubService.listCacheEntries()
+  };
+});
 
 async function start() {
   const port = Number(process.env.MCP_GITHUB_PORT ?? process.env.PORT ?? DEFAULT_PORTS.githubMcp);
@@ -56,4 +62,17 @@ function githubCredentialFromHeaders(headers: Record<string, string | string[] |
 
 function firstHeader(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
+}
+
+function mcpMockEndpointsEnabled() {
+  return process.env.ENABLE_MCP_MOCK_ENDPOINTS === "true";
+}
+
+function mockEndpointDisabledResponse() {
+  return {
+    code: "MCP_MOCK_ENDPOINT_DISABLED",
+    failureMode: "validation_failed",
+    message: "Mock MCP endpoints are disabled for product runtime.",
+    raw: {}
+  };
 }

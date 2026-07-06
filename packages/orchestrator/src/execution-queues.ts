@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Queue, Worker, type JobsOptions } from "bullmq";
 import type { SagaStepStatus } from "@cortex/shared";
 import type { ConnectionRepository } from "./connection-repository";
-import { MockMcpWorkflowExecutor } from "./mock-mcp-workflow-executor";
+import { McpWorkflowExecutor } from "./mcp-workflow-executor";
 import { SagaRepository, type SagaRunRecord, type SagaStepRecord } from "./saga-repository";
 
 export const EXECUTION_QUEUE_NAMES = {
@@ -55,7 +55,7 @@ export interface CreateExecutionWorkerPoolOptions {
   connectionRepository?: ConnectionRepository;
   queues: ExecutionQueues;
   connection?: RedisConnectionConfig;
-  executor?: MockMcpWorkflowExecutor;
+  executor?: McpWorkflowExecutor;
   concurrency?: number;
 }
 
@@ -175,7 +175,7 @@ export async function enqueueStepRetry(
 
 export function createExecutionWorkerPool(options: CreateExecutionWorkerPoolOptions): ExecutionWorkerPool {
   const connection = options.connection ?? redisConnectionFromEnv();
-  const executor = options.executor ?? new MockMcpWorkflowExecutor(options.repository, undefined, options.connectionRepository);
+  const executor = options.executor ?? new McpWorkflowExecutor(options.repository, undefined, options.connectionRepository);
   const concurrency = options.concurrency ?? Number(process.env.WORKER_CONCURRENCY ?? 4);
   const workers: Worker[] = [
     new Worker<SagaControlJobData>(
@@ -237,7 +237,7 @@ export function queueNameForStep(step: SagaStepRecord) {
 async function processRunJob(
   queues: ExecutionQueues,
   repository: SagaRepository,
-  executor: MockMcpWorkflowExecutor,
+  executor: McpWorkflowExecutor,
   runId: string
 ) {
   const run = await getRequiredRun(repository, runId);
@@ -259,7 +259,7 @@ async function processRunJob(
 async function processStepJob(
   queues: ExecutionQueues,
   repository: SagaRepository,
-  executor: MockMcpWorkflowExecutor,
+  executor: McpWorkflowExecutor,
   data: SagaStepJobData
 ) {
   await executor.executeStep(data.runId, data.stepId);

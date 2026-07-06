@@ -111,7 +111,8 @@ Cover:
 
 Phase 6 implementation note:
 
-- The simulator should be verified against `POST /commands`, `GET /runs/:runId`, `GET /runs/:runId/events`, and `POST /simulate/failure`.
+- The simulator should be verified against `POST /commands`, `GET /runs/:runId`, `GET /runs/:runId/events`, `POST /runs/:runId/steps/:stepId/retry`, and `POST /runs/:runId/steps/:stepId/approve`.
+- Phase 11 product UI tests should not depend on `POST /simulate/failure`; retry and failure behavior should be covered with isolated fakes or explicitly enabled legacy/mock test surfaces.
 - Event log assertions should use streamed outbox events, not synthetic client-only events.
 
 ## Contract Tests
