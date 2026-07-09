@@ -13,6 +13,18 @@ Exit criteria:
 
 - The MVP workflow, service boundaries, and reliability model are clear.
 
+## Production-Parity Rule for Phase 12.7+
+
+From Phase 12.7 onward, every implementation must be production-parity runtime code.
+
+Rules:
+
+- Local development, staging, and production must use the same runtime implementation path.
+- Environment-specific differences are allowed only through env/config values such as service URLs, credentials, OAuth app IDs, model names, feature flags, sandbox accounts, and local Postgres/Redis endpoints.
+- Do not add local-only product logic, deterministic stand-ins, fake adapters, simulator-only flows, or temporary endpoints that are expected to be replaced later for production.
+- Test doubles, fake model responses, and fake platform responses are allowed only inside automated tests, contract tests, or clearly isolated test harnesses.
+- If a capability cannot be implemented as production-parity yet, keep it documented as future work instead of shipping a local runtime substitute.
+
 ## Phase 1: Monorepo Scaffold
 
 Deliverables:
@@ -162,7 +174,7 @@ Implemented status:
 - `mcp/github` supports `GITHUB_INTEGRATION_MODE=real` using the GitHub REST API.
 - Real mode fetches repository metadata and recent commits, maps rate-limit/auth/validation errors into the shared error contract, and returns artifact links.
 - After Phase 11, real mode is the default runtime mode; mock mode is explicit test/local-contract configuration only.
-- The current `GITHUB_TOKEN` path is for local developer smoke tests only. It is not the production multi-user auth model.
+- The current `GITHUB_TOKEN` path is for isolated local adapter smoke tests only. It is not the product multi-user auth model.
 - The existing worker path stores the GitHub response as the durable `recent_commits` artifact and reuses completed GitHub output during downstream retries.
 
 ## Phase 7.5: User Connections and OAuth Foundation
@@ -182,7 +194,7 @@ Exit criteria:
 - A user can connect their own GitHub account.
 - The GitHub MCP real adapter can be called with that user's token instead of a process-level `GITHUB_TOKEN`.
 - Saga runs use user-scoped credentials and move to `WAITING_FOR_USER` when a required connection is missing or expired.
-- Environment tokens remain allowed only for local development and non-production smoke tests.
+- Environment tokens remain allowed only for isolated adapter smoke tests or test harnesses, not normal product-path local runs.
 
 Implemented status:
 
@@ -190,7 +202,7 @@ Implemented status:
 - `apps/api` exposes `GET /connections`, legacy direct platform OAuth start/callback endpoints, `GET /connections/:connectionId/health`, and `DELETE /connections/:connectionId`.
 - GitHub OAuth access tokens are encrypted with `CONNECTION_TOKEN_ENCRYPTION_KEY` before storage.
 - `apps/worker` resolves GitHub credentials by Saga `userId` and forwards the user token to `mcp/github`.
-- `mcp/github` accepts a per-request GitHub token via `Authorization: Bearer <token>` and still supports local env-token fallback.
+- `mcp/github` accepts a per-request GitHub token via `Authorization: Bearer <token>` and still supports env-token fallback only for isolated adapter smoke tests.
 - `apps/web` includes a GitHub connection panel for connection status, refresh, and revoke. After Phase 10, product connection starts use Auth.js provider sign-in in the web app.
 - `GITHUB_REQUIRE_USER_CONNECTION=true` enforces user-owned GitHub connections and moves missing credentials into recoverable auth-required Saga state.
 
@@ -320,7 +332,7 @@ Deliverables:
 - Planner endpoint that converts natural-language action requests into validated execution plans.
 - Answer synthesis path for knowledge questions using retrieved user knowledge, prior runs, artifacts, and read-only connected-platform snapshots.
 - Tool catalog for the current platforms: GitHub, LinkedIn, Google Sheets, and system summarization.
-- Structured plan validation, repair/retry, and deterministic fallback for unsupported or malformed planner output.
+- Structured plan validation and repair for model output, with explicit fail-closed behavior for missing, unsupported, or malformed planner output in product runtime.
 - Planner and answer audit records that store prompts, model metadata, validated plan summaries, answer sources, and rejection reasons without leaking secrets.
 
 Exit criteria:
@@ -330,12 +342,147 @@ Exit criteria:
 - The assistant can answer supported questions about prior runs, artifacts, user memories, and available connected-platform data with source references.
 - Invalid or unsupported plans are rejected before any worker job is enqueued.
 
+Current status as of 2026-07-07:
+
+- The API, web, database, shared TypeScript contracts, and chat persistence surfaces for Phase 12 remain in place.
+- `apps/planner` has been rebuilt for Phase 12.6 as a small FastAPI, LangGraph, LangChain, and Pydantic module. Planner HTTP endpoints are available when planner dependencies are installed and the service is running.
+- The rebuilt planner must require OpenAI-backed LangChain `ChatOpenAI` calls in product runtime. Missing `OPENAI_API_KEY`, provider failures, malformed JSON, unsupported actions, or missing required tool inputs must fail closed with explicit planner errors.
+- Product runtime must not include deterministic fallback behavior. Tests may use fake LangChain model responses only.
+- Shared TypeScript and Python contracts cover chat intents, sourced answers, tool catalog entries, planner audits, planner requests/responses, and API chat message responses.
+- `apps/api` exposes `POST /chat/messages`, persists conversations/messages/audits/generated plans, builds user-scoped resource context for the planner, and creates a Saga run in `READY` state for execution-plan intents without enqueueing worker jobs.
+- `apps/web` has a chat-first workspace entry point that shows sourced answers, clarification/unsupported responses, generated plans, resource selections, and the current Saga graph workspace.
+- Phase 12 answer retrieval is currently based on persisted prior Saga runs, platform artifacts, and connected-account resource context. pgvector memories, knowledge entities, platform snapshots, and full approval endpoints remain Phase 13-15 work.
+
+## Phase 12.5: LangGraph Planner Runtime Refactor
+
+Deliverables:
+
+- Replace the planner's manual route handler internals with a LangGraph state graph.
+- Keep FastAPI as the planner HTTP shell and preserve current endpoints for API compatibility.
+- Add conversation-scoped planner thread state keyed by `conversationId`.
+- Preserve pending action requests across clarification turns so a user can select or confirm missing platform resources, defaults, or intent details in the next message.
+- Keep OpenAI as the required product provider path, with deterministic routing available only as an explicit local contract-test escape hatch.
+- Define the approval-interrupt and execution-supervision graph route before Phase 13 implementation.
+- Document that LangGraph owns planning, approval control, answer synthesis, and execution supervision, but not external platform side effects.
+
+Exit criteria:
+
+- `POST /chat/messages` can route through planner `POST /chat/route` backed by LangGraph.
+- A missing-context workflow request can ask a clarification question, then produce a plan when the user answers in the same conversation.
+- LangGraph output still validates against `PlannerChatResponse`.
+- The graph cannot call MCP write/publish endpoints or enqueue BullMQ jobs directly.
+- Docs make clear that Postgres Saga state remains the source of truth and LangGraph checkpoints are planner/control state.
+
+Current status:
+
+- The previous Phase 12.5 implementation was removed because the planner module became too complex for the current product stage.
+- Phase 12.6 now replaces the Phase 12.5 implementation path with a smaller LangGraph/LangChain planner rebuild.
+
+## Phase 12.6: Simplified LangGraph/LangChain Planner Rebuild
+
+Deliverables:
+
+- Recreate `apps/planner` as a small FastAPI service backed by LangGraph and LangChain.
+- Keep the existing HTTP compatibility surface: `GET /health`, `GET /tools/catalog`, `POST /chat/route`, `POST /plan`, and `POST /answer`.
+- Keep the planner module intentionally small:
+  - `main.py`: FastAPI app and endpoint wiring.
+  - `models.py`: Pydantic models matching the shared TypeScript planner/chat contracts.
+  - `graph.py`: LangGraph graph and node functions.
+  - `llm.py`: LangChain `ChatOpenAI` setup and structured-output calls.
+  - `tools.py`: supported tool catalog, canonical plan helpers, and validation.
+  - `tests/test_planner.py`: planner contract and graph behavior tests.
+  - `requirements.txt`: planner Python dependencies.
+- Remove deterministic fallback from product and test design. Tests should mock LangChain model responses, not use a product fallback parser.
+- Support both source-backed user knowledge answers and safe source-less general answers, such as simple arithmetic.
+- Generate execution plans only for supported current-platform workflows.
+- Build supported current-platform workflow variants as canonical ordered subsets instead of forcing every request into the full flagship plan.
+- Resolve required platform resources from API-provided connected-account context, prior run context, stored defaults, and resource catalogs instead of requiring users to manually type raw identifiers.
+- Preserve minimal conversation-scoped clarification state through LangGraph checkpointer state keyed by `userId + conversationId`.
+
+Canonical execution-plan output:
+
+```text
+fetch_github_context      github    get_recent_commits
+generate_summary          system    generate_milestone_summary
+publish_linkedin_post     linkedin  publish_post
+upsert_google_sheet_row   google    upsert_milestone
+```
+
+Planner rules:
+
+- The planner must never call MCP services, enqueue BullMQ jobs, mutate Postgres Saga state, or perform platform side effects.
+- Execution-plan output must match `PlannerChatResponse` and `ExecutionPlan` contracts before returning to `apps/api`.
+- Execution plans may be one of the supported canonical subsets:
+  - `fetch_github_context`
+  - `fetch_github_context -> generate_summary`
+  - `fetch_github_context -> generate_summary -> publish_linkedin_post`
+  - `fetch_github_context -> generate_summary -> upsert_google_sheet_row`
+  - `fetch_github_context -> generate_summary -> publish_linkedin_post -> upsert_google_sheet_row`
+- The planner must not require unrelated platform resources for smaller variants. A GitHub summary request should not ask for Google Sheet context, and a GitHub plus LinkedIn request should not ask for Google Sheet context.
+- GitHub execution steps still require concrete `repoOwner`, `repoName`, and `branch` before workers run, but those values should be resolved from connected GitHub repositories, user defaults, prior runs, or a user selection. `branch` defaults to the repository default branch when known, otherwise `main`.
+- LinkedIn plans must include `visibility: "PUBLIC"` and `approved: false`; author identity and publish capability come from the connected LinkedIn account metadata, not manual user input.
+- Google execution steps should resolve the target spreadsheet and worksheet from connected Google resource catalogs, user defaults, prior runs, or a user selection. Raw `spreadsheetId` entry is a fallback only when no catalog/default exists.
+- If platform resources are missing or ambiguous, the planner returns `clarification` with a selection-oriented question or a connect/sync instruction. It should not ask the user to type `repoOwner`, `repoName`, `authorUrn`, or `spreadsheetId` when the system can fetch or already has those resources.
+- Unsupported platforms or destructive actions must return `unsupported`, not a best-effort plan.
+- Missing required execution context must return `clarification`, but the expected resolution path is connected-resource discovery, stored defaults, or user selection rather than manual raw identifier entry.
+
+Exit criteria:
+
+- `POST /chat/route` answers `what is 4 + 5` with `intent: "answer"` and no generated plan.
+- A source-backed knowledge question returns answer sources when `knowledge` is provided.
+- The flagship workflow with resolved connected-resource context returns the canonical worker-compatible plan.
+- Related GitHub summary and GitHub plus LinkedIn variants return canonical worker-compatible subsets without asking for unrelated platform resources.
+- If multiple GitHub repositories, Google spreadsheets, or LinkedIn-capable identities are possible, the planner asks the user to choose or confirm the target and can produce a plan after a follow-up in the same conversation.
+- Unsupported or destructive requests return `unsupported`.
+- Malformed model output and missing OpenAI configuration fail closed.
+- `npm run test:planner`, `npm run test`, `npm run typecheck`, and `npm run build` pass.
+- Phase 13 remains blocked until Phase 12.6 and Phase 12.7 pass these checks.
+
+## Phase 12.7: Production-Parity Runtime Cleanup
+
+Purpose:
+
+- Remove or isolate local-level development/testing runtime paths before the product moves into full-plan approval and broader chat-first execution.
+- Ensure future phases do not rely on code that works locally but would need to be replaced for production.
+
+Deliverables:
+
+- Audit product runtime code, docs, env examples, and UI flows for local-only or replace-later paths, including legacy mock endpoints, simulator-only command panels, direct API OAuth smoke endpoints, process-level platform tokens, explicit mock modes, failure toggles, deterministic planner fallback, and any typed `userId` product inputs.
+- Add or verify the production resource-catalog path for connected platforms: GitHub repositories/default branches, Google spreadsheets/worksheets, LinkedIn publish-capable identities/capabilities, and user-selected defaults. These resources should be fetched through authenticated read-only platform boundaries, stored durably or refreshed on demand, and passed to the planner as resource context.
+- Replace normal product raw-input fields for repo owner/name, LinkedIn author identity, and Google spreadsheet IDs with resource selection/confirmation flows where those resources are available.
+- For each local-only path, choose exactly one outcome:
+  - Replace it with the production-parity implementation and keep local behavior controlled by env/config.
+  - Move it into automated tests, contract tests, fixtures, or a clearly isolated test harness.
+  - Remove it if it is no longer required.
+  - Leave it documented as future work if the production implementation belongs to a later phase.
+- Update `docs/repo-map.md`, `docs/local-development.md`, `docs/integration-notes.md`, `docs/testing-strategy.md`, and `.env.example` so product runtime env and test-only env are clearly separated.
+- Verify the normal local stack runs through the same product code paths expected in staging/production, with only env-level differences.
+- Add guardrails where useful so mock/test-only surfaces cannot be reached accidentally from the product UI or default runtime.
+
+Exit criteria:
+
+- Normal local manual testing uses Auth.js sessions, real connected accounts, OpenAI-backed planner calls, API-owned generated plans, Postgres Saga state, BullMQ workers, and MCP service boundaries through the production path.
+- No later phase depends on a local-only runtime implementation that is expected to be swapped out for production.
+- Test doubles and fake platform/model responses exist only in tests or explicitly isolated contract harnesses.
+- Remaining deferred capabilities are documented as planned product work, not hidden behind local substitutes.
+
+Implemented status:
+
+- `packages/orchestrator/src/resource-context.ts` builds user-scoped planner resource context from durable connection metadata, prior Saga run contexts, and platform artifacts without decrypting tokens or exposing secrets.
+- `mcp/github` exposes `GET /tools/list-repositories` as a read-only repository catalog endpoint for the connected user's token.
+- `apps/api` exposes `GET /me/resources` and `GET /me/resources/:platform`, refreshes stale GitHub repository metadata through the GitHub MCP boundary before building resource context, rejects non-real mock GitHub catalog responses for product sync, passes resource context into `POST /chat/messages`, and adds connected-resource knowledge sources for answer-only chat.
+- `apps/web` removed the normal product raw command panel for repo owner/name and Google Sheet ID. The primary workflow path is chat plus resource selection from `GET /me/resources`; the workspace force-refreshes GitHub repositories on authenticated load and after GitHub connects so the repository dropdown is populated from the connected user's real GitHub account.
+- Legacy mock endpoints and MCP mock inspection routes remain disabled by default and require explicit test/local-contract flags.
+- Direct API OAuth endpoints and `POST /commands` remain documented as legacy/direct smoke-test surfaces, not the product web path.
+- Active Google spreadsheet catalog sync remains future product work. The current Phase 12.7 path actively syncs GitHub repositories and otherwise uses already-durable connection metadata, prior run context, and artifacts.
+
 ## Phase 13: Full-Plan Review and Approval
 
 Deliverables:
 
 - Persisted plan review state before execution.
 - API endpoints for plan preview, plan approval, plan rejection, and plan cancellation.
+- LangGraph approval interrupt route that pauses after plan generation and resumes only from an API-persisted approval decision.
 - UI view that shows planned steps, required connections, side-effect risk, estimated outputs, and approval controls.
 - Worker queue gating so no external side-effecting step runs until the full plan is approved.
 - Read-only knowledge refreshes for answer intents are authenticated, audited, and labeled with freshness and source metadata.
@@ -348,6 +495,19 @@ Exit criteria:
 - Answer-only chat can perform authenticated read-only retrieval or refresh without creating a Saga execution run.
 - Re-planning creates a new plan version and cannot silently execute an older unapproved plan.
 
+Implemented status:
+
+- `infra/postgres/migrations/005_plan_review.sql` extends `generated_plans` with approval, rejection, cancellation, actor, reason, and metadata fields.
+- `ChatRepository` owns generated-plan preview and decision state. New plans in the same conversation supersede older still-generated plans and increment the conversation plan version.
+- `POST /chat/messages` creates a linked Saga run with `context.planReview.required=true`; it still does not enqueue worker jobs.
+- `GET /plans/:planId` previews the exact user-owned generated plan version, linked Saga run, required connections, side-effecting steps, and expected outputs.
+- `POST /plans/:planId/approve` persists approval for the exact generated plan version, records approval metadata on the run, patches LinkedIn publish steps with full-plan approval metadata, and enqueues `saga.control`.
+- `POST /plans/:planId/reject` and `POST /plans/:planId/cancel` persist the user decision and cancel the linked non-executing Saga run.
+- `POST /runs/:runId/queue` refuses to queue chat-generated plans until their generated-plan record is approved.
+- `McpWorkflowExecutor.ensureRunIsRunning` refuses to execute any run whose `context.planReview.required` flag is true unless the run context is marked approved, protecting against stale or manually inserted queue jobs.
+- `apps/web` shows a plan-review panel with step preview, required connections, side-effect risk, expected outputs, and approve/reject/cancel controls.
+- Answer-only chat still returns sourced or safe source-less answers without creating Saga execution runs. Active read-only platform refresh remains future work for the knowledge/memory phases.
+
 ## Phase 14: Chat-First Product UI and Control Dashboards
 
 Deliverables:
@@ -358,6 +518,15 @@ Deliverables:
 - Connection management views for GitHub, Google, and LinkedIn.
 - Knowledge Q&A views that show answer sources, linked artifacts, relevant previous runs, platform snapshots, and freshness labels.
 - Operational clarity views that preserve the current Saga graph, event log, payload inspector, and retry timeline as advanced panels.
+
+Implemented:
+
+- `apps/api` exposes `GET /me/dashboard`, `GET /me/runs`, `GET /me/artifacts`, `GET /chat/conversations`, and `GET /chat/conversations/:conversationId` as authenticated, user-scoped read models backed by Postgres Saga, artifact, generated-plan, connection, resource-context, and chat tables.
+- `apps/web` renders a dark, glass-style command center with dashboard views on the left and chat on the right. The dashboard shows one active view at a time and switches between connected sources plus discovered data, approval queue, artifacts, conversation history, recent runs, and operations panels.
+- Selecting a recent run opens a workspace canvas where Saga tool steps are rendered as connected draggable nodes backed by the selected run's persisted step state.
+- Approving a generated plan automatically switches the dashboard to the run canvas and selects the approved run; executing run transitions also focus the run canvas once for that run. Canvas nodes use distinct visual states for active, completed, retrying, waiting, failed, and muted tool steps.
+- Chat plan review actions switch the dashboard to the approval queue; both chat plan cards and approval queue entries provide direct approve actions that open the selected run in the run canvas after approval.
+- Dashboard refreshes are triggered after chat plan generation, plan approval/rejection/cancellation, manual retries, step approval, connection callbacks, and connection revocation.
 
 Exit criteria:
 

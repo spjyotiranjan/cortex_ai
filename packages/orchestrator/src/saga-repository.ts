@@ -77,6 +77,27 @@ interface OutboxEventRow extends QueryResultRow {
   occurred_at: Date;
 }
 
+interface SagaRunSummaryRow extends QueryResultRow {
+  id: string;
+  user_id: string;
+  command: string;
+  status: SagaRunStatus;
+  plan_summary: string | null;
+  step_count: string;
+  completed_steps: string;
+  waiting_steps: string;
+  retrying_steps: string;
+  failed_steps: string;
+  created_at: Date;
+  updated_at: Date;
+  completed_at: Date | null;
+}
+
+interface UserArtifactRow extends PlatformArtifactRow {
+  run_command: string;
+  run_status: SagaRunStatus;
+}
+
 export interface SagaStepRecord extends SagaStep {
   dependsOn: string[];
   retryPolicy: RetryPolicy;
@@ -112,6 +133,27 @@ export interface SagaEventRecord {
   stepId: string | null;
   timestamp: string;
   payload: JsonRecord;
+}
+
+export interface SagaRunSummaryRecord {
+  id: string;
+  userId: string;
+  command: string;
+  status: SagaRunStatus;
+  planSummary: string | null;
+  stepCount: number;
+  completedSteps: number;
+  waitingSteps: number;
+  retryingSteps: number;
+  failedSteps: number;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface UserArtifactRecord extends PlatformArtifactRecord {
+  runCommand: string;
+  runStatus: SagaRunStatus;
 }
 
 export interface TransitionStepOptions {
@@ -231,6 +273,60 @@ export class SagaRepository {
 
   async getRun(runId: string) {
     return fetchRun(this.db, runId);
+  }
+
+  async listUserRuns(userId: string, options: { limit?: number } = {}) {
+    const limit = boundedLimit(options.limit, 1, 100, 20);
+    const result = await this.db.query<SagaRunSummaryRow>(
+      `
+        SELECT
+          saga_runs.id,
+          saga_runs.user_id,
+          saga_runs.command,
+          saga_runs.status,
+          saga_runs.plan->>'summary' AS plan_summary,
+          COUNT(saga_steps.id)::text AS step_count,
+          COUNT(saga_steps.id) FILTER (WHERE saga_steps.status = 'COMPLETED')::text AS completed_steps,
+          COUNT(saga_steps.id) FILTER (WHERE saga_steps.status IN ('WAITING_FOR_AUTH', 'WAITING_FOR_USER'))::text AS waiting_steps,
+          COUNT(saga_steps.id) FILTER (WHERE saga_steps.status = 'RETRY_SCHEDULED')::text AS retrying_steps,
+          COUNT(saga_steps.id) FILTER (WHERE saga_steps.status = 'FAILED')::text AS failed_steps,
+          saga_runs.created_at,
+          saga_runs.updated_at,
+          saga_runs.completed_at
+        FROM saga_runs
+        LEFT JOIN saga_steps ON saga_steps.run_id = saga_runs.id
+        WHERE saga_runs.user_id = $1
+        GROUP BY saga_runs.id
+        ORDER BY saga_runs.updated_at DESC
+        LIMIT $2
+      `,
+      [userId, limit]
+    );
+
+    return result.rows.map(mapRunSummary);
+  }
+
+  async patchRunContext(runId: string, patch: JsonRecord, eventType = "run.context_updated") {
+    return this.db.transaction(async (client) => {
+      const current = await selectRunForUpdate(client, runId);
+      const nextContext = deepMergeJson(current.context, patch);
+      const result = await client.query<SagaRunRow>(
+        `
+          UPDATE saga_runs
+          SET context = $2::jsonb
+          WHERE id = $1
+          RETURNING *
+        `,
+        [runId, nextContext]
+      );
+
+      await appendEvent(client, eventType, runId, null, {
+        patch,
+        updatedKeys: Object.keys(patch)
+      });
+
+      return mapRun(result.rows[0], []);
+    });
   }
 
   async listRunEvents(runId: string, options: { afterId?: string; limit?: number } = {}) {
@@ -382,6 +478,30 @@ export class SagaRepository {
 
       return mapArtifact(result.rows[0]);
     });
+  }
+
+  async listUserArtifacts(userId: string, options: { limit?: number } = {}) {
+    const limit = boundedLimit(options.limit, 1, 100, 20);
+    const result = await this.db.query<UserArtifactRow>(
+      `
+        SELECT
+          platform_artifacts.*,
+          saga_runs.command AS run_command,
+          saga_runs.status AS run_status
+        FROM platform_artifacts
+        INNER JOIN saga_runs ON saga_runs.id = platform_artifacts.run_id
+        WHERE saga_runs.user_id = $1
+        ORDER BY platform_artifacts.updated_at DESC
+        LIMIT $2
+      `,
+      [userId, limit]
+    );
+
+    return result.rows.map((row) => ({
+      ...mapArtifact(row),
+      runCommand: row.run_command,
+      runStatus: row.run_status
+    }));
   }
 }
 
@@ -575,6 +695,24 @@ function mapArtifact(row: PlatformArtifactRow): PlatformArtifactRecord {
   };
 }
 
+function mapRunSummary(row: SagaRunSummaryRow): SagaRunSummaryRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    command: row.command,
+    status: row.status,
+    planSummary: row.plan_summary,
+    stepCount: Number(row.step_count),
+    completedSteps: Number(row.completed_steps),
+    waitingSteps: Number(row.waiting_steps),
+    retryingSteps: Number(row.retrying_steps),
+    failedSteps: Number(row.failed_steps),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+    completedAt: row.completed_at ? toIso(row.completed_at) : null
+  };
+}
+
 function mapEvent(row: OutboxEventRow): SagaEventRecord {
   return {
     id: row.id,
@@ -592,4 +730,30 @@ function toIso(value: Date | string) {
 
 function hashJson(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function boundedLimit(value: number | undefined, min: number, max: number, fallback: number) {
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback;
+  }
+
+  return Math.min(Math.max(Math.trunc(value), min), max);
+}
+
+function deepMergeJson(left: JsonRecord, right: JsonRecord): JsonRecord {
+  const merged: JsonRecord = { ...left };
+  for (const [key, value] of Object.entries(right)) {
+    const existing = merged[key];
+    if (isJsonRecord(existing) && isJsonRecord(value)) {
+      merged[key] = deepMergeJson(existing, value);
+    } else {
+      merged[key] = value;
+    }
+  }
+
+  return merged;
+}
+
+function isJsonRecord(value: unknown): value is JsonRecord {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }

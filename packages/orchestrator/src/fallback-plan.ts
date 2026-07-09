@@ -29,6 +29,7 @@ function applyFlagshipContext(plan: ExecutionPlan, context: Record<string, JsonV
           ...step,
           input: withStringContext(step.input, context, [
             "spreadsheetId",
+            "spreadsheetTitle",
             "worksheetName",
             "projectName",
             "milestone"

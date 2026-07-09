@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import {
   type ErrorContract,
   type GitHubCommit,
+  type GitHubListRepositoriesResponse,
   type GitHubRateLimit,
   type GitHubRecentCommitsRequest,
   type GitHubRecentCommitsResponse,
+  type GitHubRepositoryCatalogItem,
   type GitHubRepositoryMetadata,
   type JsonValue
 } from "@cortex/shared";
@@ -18,9 +20,12 @@ interface GitHubServiceConfig {
   apiVersion: string;
   userAgent: string;
   commitLimit: number;
+  repositoryListLimit?: number;
 }
 
 interface GitHubRepositoryApiResponse {
+  id?: number;
+  name?: string;
   full_name?: string;
   html_url?: string;
   default_branch?: string;
@@ -32,6 +37,9 @@ interface GitHubRepositoryApiResponse {
   open_issues_count?: number;
   pushed_at?: string | null;
   homepage?: string | null;
+  owner?: {
+    login?: string;
+  } | null;
 }
 
 interface GitHubCommitApiResponse {
@@ -62,6 +70,8 @@ export interface GitHubRequestCredential {
 const DEFAULT_GITHUB_API_BASE_URL = "https://api.github.com";
 const DEFAULT_GITHUB_API_VERSION = "2022-11-28";
 const DEFAULT_COMMIT_LIMIT = 5;
+const DEFAULT_REPOSITORY_LIST_LIMIT = 100;
+const MAX_REPOSITORY_LIST_LIMIT = 500;
 
 export class GitHubToolError extends Error {
   constructor(
@@ -91,6 +101,18 @@ export class GitHubRecentCommitsService {
 
     this.cache.set(cacheKey, response);
     return response;
+  }
+
+  async listRepositories(credential: GitHubRequestCredential = {}): Promise<GitHubListRepositoriesResponse> {
+    if (this.config.mode === "mock") {
+      return {
+        repositories: [],
+        source: "mock",
+        refreshedAt: new Date().toISOString()
+      };
+    }
+
+    return this.fetchRealRepositories(credential.accessToken);
   }
 
   listCacheEntries() {
@@ -179,6 +201,58 @@ export class GitHubRecentCommitsService {
     };
   }
 
+  private async fetchRealRepositories(accessToken?: string): Promise<GitHubListRepositoriesResponse> {
+    if (!accessToken && !this.config.token) {
+      throw new GitHubToolError(
+        {
+          code: "GITHUB_AUTH_REQUIRED",
+          failureMode: "auth_required",
+          message: "A connected GitHub account is required to list repositories.",
+          raw: {}
+        },
+        401
+      );
+    }
+
+    const limit = clampRepositoryListLimit(this.config.repositoryListLimit ?? DEFAULT_REPOSITORY_LIST_LIMIT);
+    const perPage = Math.min(limit, 100);
+    const maxPages = Math.ceil(limit / perPage);
+    const repositories: GitHubRepositoryCatalogItem[] = [];
+    let rateLimit: GitHubListRepositoriesResponse["rateLimit"];
+
+    for (let page = 1; page <= maxPages; page += 1) {
+      const params = new URLSearchParams({
+        affiliation: "owner,collaborator,organization_member",
+        sort: "updated",
+        direction: "desc",
+        per_page: String(perPage),
+        page: String(page)
+      });
+
+      const response = await this.fetchGitHubJson<GitHubRepositoryApiResponse[]>(
+        `/user/repos?${params.toString()}`,
+        accessToken
+      );
+      repositories.push(
+        ...response.body
+          .map(mapCatalogRepository)
+          .filter((repository): repository is GitHubRepositoryCatalogItem => Boolean(repository))
+      );
+      rateLimit = rateLimitFromHeaders(response.headers);
+
+      if (response.body.length < perPage || repositories.length >= limit) {
+        break;
+      }
+    }
+
+    return {
+      repositories: repositories.slice(0, limit),
+      rateLimit,
+      source: "github",
+      refreshedAt: new Date().toISOString()
+    };
+  }
+
   private async fetchGitHubJson<T>(path: string, accessToken?: string): Promise<JsonHttpResponse<T>> {
     const url = `${this.config.apiBaseUrl.replace(/\/$/, "")}${path}`;
     let response: Response;
@@ -233,7 +307,10 @@ export function githubServiceConfigFromEnv(env: NodeJS.ProcessEnv = process.env)
     apiBaseUrl: env.GITHUB_API_BASE_URL ?? DEFAULT_GITHUB_API_BASE_URL,
     apiVersion: env.GITHUB_API_VERSION ?? DEFAULT_GITHUB_API_VERSION,
     userAgent: env.GITHUB_USER_AGENT ?? "cortex-ai-local",
-    commitLimit: clampCommitLimit(Number(env.GITHUB_COMMIT_LIMIT ?? DEFAULT_COMMIT_LIMIT))
+    commitLimit: clampCommitLimit(Number(env.GITHUB_COMMIT_LIMIT ?? DEFAULT_COMMIT_LIMIT)),
+    repositoryListLimit: clampRepositoryListLimit(
+      Number(env.GITHUB_REPOSITORY_LIST_LIMIT ?? DEFAULT_REPOSITORY_LIST_LIMIT)
+    )
   };
 }
 
@@ -302,6 +379,31 @@ function mapCommit(repoUrl: string, body: GitHubCommitApiResponse): GitHubCommit
     authorLogin: body.author?.login ?? null,
     authoredAt,
     url
+  };
+}
+
+function mapCatalogRepository(body: GitHubRepositoryApiResponse): GitHubRepositoryCatalogItem | null {
+  if (!body.full_name || !body.name || !body.html_url || !body.default_branch) {
+    return null;
+  }
+
+  const [ownerFromFullName] = body.full_name.split("/", 2);
+  const owner = body.owner?.login || ownerFromFullName;
+  if (!owner) {
+    return null;
+  }
+
+  return {
+    id: body.id ? String(body.id) : body.full_name,
+    fullName: body.full_name,
+    owner,
+    name: body.name,
+    defaultBranch: body.default_branch,
+    private: Boolean(body.private),
+    visibility: body.visibility ?? (body.private ? "private" : "public"),
+    url: body.html_url,
+    description: body.description ?? null,
+    pushedAt: body.pushed_at ?? null
   };
 }
 
@@ -470,6 +572,14 @@ function clampCommitLimit(value: number) {
   }
 
   return Math.min(Math.max(Math.trunc(value), 1), 100);
+}
+
+function clampRepositoryListLimit(value: number) {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_REPOSITORY_LIST_LIMIT;
+  }
+
+  return Math.min(Math.max(Math.trunc(value), 1), MAX_REPOSITORY_LIST_LIMIT);
 }
 
 function toJsonValue(value: unknown): JsonValue {

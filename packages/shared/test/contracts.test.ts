@@ -7,6 +7,8 @@ import {
   FailureSimulationRequestSchema,
   GitHubRecentCommitsRequestSchema,
   GoogleUpsertMilestoneRequestSchema,
+  PlannerChatRequestSchema,
+  PlannerChatResponseSchema,
   LinkedInDraftPostRequestSchema,
   LinkedInPublishPostRequestSchema,
   PlatformArtifactSchema,
@@ -59,6 +61,27 @@ describe("contract schemas", () => {
         githubSummary: "Core authentication module was completed."
       }).success
     ).toBe(true);
+
+    expect(
+      GoogleUpsertMilestoneRequestSchema.safeParse({
+        workflowId: "run_456",
+        spreadsheetTitle: "CORTEX Milestones",
+        worksheetName: "July",
+        projectName: "CORTEX AI",
+        milestone: "Planner upgrade complete",
+        githubSummary: "Planner now resolves structured execution plans.",
+        requestMetadata: {
+          command: "Log this planner milestone",
+          planStepInput: {
+            spreadsheetTitle: "CORTEX Milestones"
+          }
+        },
+        planValues: {
+          release: "Phase 13 approval",
+          owner: "platform"
+        }
+      }).success
+    ).toBe(true);
   });
 
   it("requires LinkedIn publish calls to include a draft id or post text", () => {
@@ -95,5 +118,68 @@ describe("contract schemas", () => {
         enabled: true
       }).success
     ).toBe(false);
+  });
+
+  it("accepts Phase 12 planner chat request and response contracts", () => {
+    const request = PlannerChatRequestSchema.safeParse({
+      userId: "user_chat_contract",
+      message: "Summarize my last GitHub milestone.",
+      knowledge: [
+        {
+          type: "artifact",
+          id: "artifact_1",
+          platform: "github",
+          title: "Recent commits",
+          freshness: "2026-07-05T00:00:00.000Z",
+          text: "Recent GitHub commits are available.",
+          payload: {
+            runId: "run_1"
+          }
+        }
+      ],
+      toolCatalog: [
+        {
+          platform: "github",
+          action: "get_recent_commits",
+          description: "Read recent commits from a connected GitHub repository.",
+          sideEffect: false,
+          requiredInputs: ["repoOwner", "repoName"]
+        }
+      ]
+    });
+    expect(request.success).toBe(true);
+
+    const answer = PlannerChatResponseSchema.safeParse({
+      intent: "answer",
+      confidence: 0.8,
+      answer: {
+        text: "Your latest stored GitHub milestone is available.",
+        sources: [
+          {
+            type: "artifact",
+            id: "artifact_1",
+            platform: "github",
+            title: "Recent commits"
+          }
+        ]
+      },
+      audit: {
+        provider: "deterministic",
+        model: null,
+        status: "fallback"
+      }
+    });
+    expect(answer.success).toBe(true);
+
+    const invalid = PlannerChatResponseSchema.safeParse({
+      intent: "execution_plan",
+      confidence: 0.7,
+      audit: {
+        provider: "deterministic",
+        model: null,
+        status: "fallback"
+      }
+    });
+    expect(invalid.success).toBe(false);
   });
 });

@@ -391,6 +391,38 @@ export class ConnectionRepository {
     return result.rows[0] ? mapConnection(result.rows[0]) : null;
   }
 
+  async patchConnectionMetadata(connectionId: string, userId: string, patch: JsonRecord) {
+    return this.db.transaction(async (client) => {
+      const currentResult = await client.query<UserConnectionRow>(
+        `
+          SELECT *
+          FROM user_connections
+          WHERE id = $1
+            AND user_id = $2
+          FOR UPDATE
+        `,
+        [connectionId, userId]
+      );
+      const current = currentResult.rows[0];
+      if (!current) {
+        return null;
+      }
+
+      const result = await client.query<UserConnectionRow>(
+        `
+          UPDATE user_connections
+          SET metadata = $3::jsonb
+          WHERE id = $1
+            AND user_id = $2
+          RETURNING *
+        `,
+        [connectionId, userId, deepMergeJson(current.metadata, patch)]
+      );
+
+      return result.rows[0] ? mapConnection(result.rows[0]) : null;
+    });
+  }
+
   async markConnectionStatus(connectionId: string, status: UserConnectionStatus, userId?: string) {
     const result = await this.db.query<UserConnectionRow>(
       `
@@ -432,6 +464,23 @@ function decryptConnectionTokens(row: UserConnectionRow, encryptionKey: Buffer):
     accessToken: decryptToken(row.access_token_ciphertext, encryptionKey),
     refreshToken: row.refresh_token_ciphertext ? decryptToken(row.refresh_token_ciphertext, encryptionKey) : null
   };
+}
+
+function deepMergeJson(left: JsonRecord, right: JsonRecord): JsonRecord {
+  const merged: JsonRecord = { ...left };
+  for (const [key, value] of Object.entries(right)) {
+    const existing = merged[key];
+    if (isJsonRecord(existing) && isJsonRecord(value)) {
+      merged[key] = deepMergeJson(existing, value);
+    } else {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+function isJsonRecord(value: unknown): value is JsonRecord {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 export function connectionEncryptionKeyFromEnv(env: NodeJS.ProcessEnv = process.env) {

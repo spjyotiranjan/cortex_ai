@@ -477,3 +477,244 @@ Consequences:
 - `ENABLE_MCP_MOCK_ENDPOINTS=true` is required for MCP `/mock/*` inspection, reset, and failure routes.
 - The product UI must not expose manual failure toggles or depend on mock MCP responses.
 - Retry, auth, rate-limit, and idempotency tests should use controlled fake servers or explicit mock mode rather than normal product runtime settings.
+
+## 2026-07-06: Route Product Chat Through the Planner Before Execution
+
+Decision:
+
+Phase 12 introduces `POST /chat/messages` as the product entry point for natural-language chat. The API calls the Python planner, validates the structured response with shared contracts, persists chat messages, planner audit records, and generated plans, and creates a Saga run only for execution-plan intents. It does not enqueue worker jobs from chat yet.
+
+Reason:
+
+CORTEX AI needs a chat-first planning surface before full-plan approval. Separating plan generation from execution keeps side effects blocked until the next approval phase while still letting users ask answer-only questions about prior runs and artifacts.
+
+Consequences:
+
+- Planner output must be validated before storage.
+- Unsupported or malformed planner output is rejected before any worker job exists.
+- Generated plan records and Saga runs can be inspected, but Phase 13 must add approval/rejection/versioning endpoints before chat-generated plans execute.
+- OpenAI provider metadata, prompt hashes, answer sources, and rejection reasons are audited without storing secrets.
+
+## 2026-07-07: Use LangGraph as the Planner, Approval, and Supervision Runtime
+
+Decision:
+
+CORTEX AI will use LangGraph inside `apps/planner` as the runtime for chat routing, structured planning, clarification state, full-plan approval interrupts, answer synthesis, and execution supervision.
+
+LangGraph will not directly execute external platform side effects. Workers remain the only product path for GitHub, LinkedIn, Google Sheets, and future platform writes through MCP boundaries.
+
+Reason:
+
+The previous Phase 12 planner implementation used manual FastAPI handler logic around OpenAI and deterministic fallback. That shape did not model multi-turn planning state, approval resume, execution supervision, or graph-level recovery. LangGraph gives us explicit state, thread checkpoints, conditional routing, interruptions, streaming, and fault-tolerance primitives while preserving the existing Saga reliability model.
+
+Consequences:
+
+- `apps/planner` keeps FastAPI endpoints but backs `/chat/route` with a LangGraph graph.
+- Planner graph state is keyed by conversation/thread identity and can preserve pending clarification context.
+- Full-plan approval should use a LangGraph interrupt or equivalent graph pause, but the approval decision must be persisted in Postgres before workers enqueue side-effecting jobs.
+- LangGraph checkpoints are planner/control state. They do not replace Postgres Saga state, idempotency records, approval records, artifacts, outbox events, or audit logs.
+- Execution supervision can read Saga state and recommend next assistant actions, but it cannot call MCP write/publish endpoints directly.
+- Production hardening should move planner checkpoints from in-memory storage to a persistent Postgres checkpointer.
+
+## 2026-07-07: Use LangChain ChatOpenAI for Planner Model Calls
+
+Decision:
+
+The Python planner will call OpenAI through LangChain's `ChatOpenAI` message interface instead of maintaining custom HTTP request code in `apps/planner`.
+
+Reason:
+
+LangGraph is the planner runtime, and LangChain chat model objects are the simplest compatible model boundary for LangGraph nodes. Keeping model invocation on `ChatOpenAI` reduces custom transport code while preserving the planner's existing structured-output validation, safe repair layer, and fail-closed behavior.
+
+Consequences:
+
+- In the Phase 12.6 rebuild, `apps/planner/llm.py` builds the production LangChain runnable directly as `ChatPromptTemplate | ChatOpenAI.with_structured_output(ModelDecision, method="function_calling")`.
+- The planner uses LangChain function-calling structured output instead of OpenAI `response_format=json_schema` because the strict response-format schema rejects this Pydantic model shape.
+- Planner dependencies include `langchain-openai` in `apps/planner/requirements.txt`.
+- Tests should fake the runnable `.invoke()` boundary, not raw OpenAI HTTP response payloads and not a custom production model wrapper.
+- The planner still must not call platform APIs or create side effects from LangGraph or model-provider code.
+
+## 2026-07-07: Fail Closed on Planner Provider Failures in Product Runtime
+
+Decision:
+
+The product planner requires OpenAI-backed structured output. If `OPENAI_API_KEY` is missing, OpenAI is unavailable, the model returns malformed JSON, the model proposes unsupported tool actions, or the model omits required tool inputs, `apps/planner` returns an explicit planner error instead of producing a deterministic fallback plan.
+
+Deterministic fallback is not part of the Phase 12.6 planner design.
+
+Reason:
+
+CORTEX AI is a chat-driven execution product. A deterministic fallback can hide provider failures and make users believe an LLM understood the request when it did not. Production should fail visibly so the API, UI, logs, and operators can handle the provider issue correctly before any plan is approved or executed.
+
+Consequences:
+
+- Real chat planning and answer synthesis require a working OpenAI key and valid provider response.
+- Tests should fake LangChain model responses instead of exercising a deterministic parser.
+- Unsupported or unsafe model output is treated as provider-invalid output and is not silently converted into a fallback plan.
+- Planner errors should surface to the API/UI as recoverable service/configuration errors, not as successful assistant responses.
+
+## 2026-07-07: Rebuild the Planner as a Small LangGraph/LangChain Module
+
+Decision:
+
+The previous `apps/planner` implementation will be replaced by a smaller Phase 12.6 planner module built directly on FastAPI, LangGraph, LangChain `ChatOpenAI`, and Pydantic contracts.
+
+The rebuilt module should contain only:
+
+- `main.py`
+- `models.py`
+- `graph.py`
+- `llm.py`
+- `tools.py`
+- `requirements.txt`
+- `tests/test_planner.py`
+
+Reason:
+
+The prior planner module became too complex for the current product stage, with too many small files and repair paths. The immediate product need is a reliable, understandable planner that classifies chat, answers safe questions, produces canonical current-platform plans, and preserves minimal clarification state without executing side effects.
+
+Consequences:
+
+- The planner service must preserve existing HTTP endpoints and response contracts expected by `apps/api`.
+- Product runtime must not include deterministic fallback behavior. Tests use fake LangChain model responses instead.
+- General safe answer-only prompts, such as arithmetic, are valid chat answers and may have empty sources.
+- User/platform/history answers should include sources when the API provides knowledge context.
+- Execution plans must use the existing worker-compatible step IDs and action names: `fetch_github_context/get_recent_commits`, `generate_summary/generate_milestone_summary`, `publish_linkedin_post/publish_post`, and `upsert_google_sheet_row/upsert_milestone`.
+- Phase 13 approval work remains blocked until the Phase 12.6 planner rebuild passes contract and graph tests and Phase 12.7 production-parity cleanup passes.
+
+## 2026-07-07: Require Production-Parity Runtime After Planner Rebuild
+
+Decision:
+
+After Phase 12.6, CORTEX AI will add a Phase 12.7 production-parity cleanup gate. From that point forward, local development, staging, and production must use the same runtime implementation paths. Differences between environments must be handled through env/config values such as service URLs, OAuth client IDs, credentials, model names, feature flags, sandbox accounts, and local infrastructure endpoints.
+
+Local-only product implementations, simulator-only substitutes, runtime mocks, deterministic stand-ins, direct smoke-test endpoints, and process-level token paths must not be used as normal product behavior after Phase 12.7.
+
+Reason:
+
+The project has moved past proving reliability with mocks. Future phases depend on user identity, connected accounts, approval, real planner behavior, memory, and production-grade execution semantics. Keeping local-only runtime paths creates false confidence and forces later rewrites.
+
+Consequences:
+
+- Phase 12.7 audits existing local/test/runtime surfaces before Phase 13 approval work proceeds.
+- Each replace-later path must be replaced with production-parity code, moved into automated tests or isolated contract harnesses, removed, or documented as deferred future work.
+- Automated tests may still use fake model responses, fake HTTP servers, fixtures, and contract doubles.
+- Product UI and default runtime must not depend on local-only mocks, typed user IDs, deterministic planner fallback, failure toggles, or process-level platform tokens.
+- Documentation and `.env.example` must separate product runtime configuration from test-only configuration.
+
+## 2026-07-07: Resolve Platform Resources from Connected Accounts
+
+Decision:
+
+Workflow planning should not require users to manually type raw platform identifiers such as GitHub `repoOwner`/`repoName`, LinkedIn `authorUrn`, or Google `spreadsheetId` in normal product flows.
+
+The API should provide the planner with resource context built from connected-account metadata, stored resource catalogs, user defaults, prior Saga runs, artifacts, and user selections. Final execution plans still include concrete worker inputs when the worker/MCP contract requires them, but those inputs are system-resolved.
+
+Reason:
+
+CORTEX AI should behave like modern connected-platform products such as Vercel: once a user connects an account, the product can fetch available resources and let the user choose or confirm targets. Asking for raw identifiers as the primary UX is brittle, unfriendly, and incompatible with the planned chat-first product.
+
+Consequences:
+
+- The planner selects from API-provided resource context; it does not call MCP services or platform APIs to discover resources.
+- MCP services or sync jobs may perform authenticated read-only resource discovery and persist catalogs for GitHub repositories, Google spreadsheets/worksheets, and LinkedIn publish-capable identities.
+- If one default resource is clear, the planner uses it.
+- If multiple resources are possible, the planner returns a clarification that asks the user to choose from human-readable options.
+- If no resource exists, the planner asks the user to connect or sync the platform instead of asking for raw IDs.
+- Phase 12.6 tests should validate resource-context planning and selection-oriented clarification, not only manual `repoOwner`/`repoName` context.
+
+## 2026-07-07: Emit Canonical Workflow Subsets From the Planner
+
+Decision:
+
+The Phase 12.6 planner emits supported canonical ordered subsets instead of forcing every execution request into the full flagship workflow.
+
+Supported subsets are:
+
+- `fetch_github_context`
+- `fetch_github_context -> generate_summary`
+- `fetch_github_context -> generate_summary -> publish_linkedin_post`
+- `fetch_github_context -> generate_summary -> upsert_google_sheet_row`
+- `fetch_github_context -> generate_summary -> publish_linkedin_post -> upsert_google_sheet_row`
+
+Reason:
+
+Users will ask for smaller related actions such as "summarize my GitHub progress" or "summarize and post to LinkedIn." Requiring Google Sheets context for those requests is incorrect and makes the planner feel unreliable. The current worker still requires GitHub context before summary, LinkedIn, or Google Sheets steps, so the planner keeps those dependencies explicit while avoiding unrelated platform requirements.
+
+Consequences:
+
+- The model must return canonical tool actions for execution intents; the planner normalizes known step-id aliases but validates the final plan against the supported subsets.
+- GitHub summary-only plans no longer require LinkedIn or Google resources.
+- GitHub plus LinkedIn plans no longer require Google Sheet resources.
+- Google logging variants still require a resolved Google Sheet target.
+- Full flagship requests still return the four-step canonical plan.
+
+## 2026-07-07: Build Planner Resource Context in the API
+
+Decision:
+
+The API will build user-scoped planner resource context before calling `apps/planner`. The resource context is exposed through `GET /me/resources`, passed into `POST /chat/messages`, and built from durable connection metadata, prior Saga run context, and platform artifacts without decrypting platform tokens.
+
+Reason:
+
+The planner must select from resources the authenticated product already knows about, but it must not fetch platform data or handle credentials directly. Keeping resource context in the API preserves the platform boundary and removes raw repo owner/name and spreadsheet ID fields from the normal product UI.
+
+Consequences:
+
+- `packages/orchestrator/src/resource-context.ts` owns the first resource-context builder.
+- `apps/api` passes resource context and connected-resource knowledge into planner requests.
+- `apps/web` uses chat plus resource selections from `/me/resources` instead of a raw command panel.
+- Richer active resource sync through MCP read-only boundaries can be added later without changing the planner contract.
+
+## 2026-07-07: Persist Full-Plan Approval Before Queueing
+
+Decision:
+
+Phase 13 keeps full-plan approval in `apps/api` and Postgres. Generated plans are stored in `generated_plans`, linked to a Saga run, reviewed by the user, and only approved plans are queued into BullMQ. The approval references the exact generated plan version.
+
+Reason:
+
+LangGraph can plan and pause for control flow, but it must not become the execution authority. The durable approval record needs to live beside Saga state, audit data, and generated plans so workers, UI, and future supervisors agree on what the user approved.
+
+Consequences:
+
+- `POST /chat/messages` creates non-executing Saga runs with `context.planReview.required=true`.
+- `POST /plans/:planId/approve` records the approving user, timestamp, plan version, and metadata before queueing work.
+- Rejection and cancellation persist the decision and cancel the linked non-executing run.
+- `POST /runs/:runId/queue` refuses unapproved chat-generated plans.
+- Workers refuse to move approval-required runs to `RUNNING` unless the run context is marked approved, protecting against stale or manually inserted queue jobs.
+- LinkedIn publish steps receive `approved: true` only as part of persisted full-plan approval or the existing explicit step approval recovery path.
+
+## 2026-07-07: Sync GitHub Repository Catalogs Through MCP
+
+Decision:
+
+The API refreshes connected GitHub repository catalogs through the GitHub MCP read-only endpoint `GET /tools/list-repositories` before building planner resource context. The synced repository list is stored in `user_connections.metadata` and reused until `GITHUB_RESOURCE_SYNC_TTL_MS` expires or the user forces refresh. The web workspace force-refreshes GitHub repositories when an authenticated workspace loads and after GitHub connects, so the product repository selector uses the connected user's real repository catalog immediately.
+
+Reason:
+
+Planner resource context must come from real connected accounts, not placeholder prior-run values such as `example/cortex-ai`. The planner should not call GitHub directly or handle tokens, and the UI should not ask users to type raw repo owners/names when the connected account can provide them.
+
+Consequences:
+
+- `/me/resources` and chat planning can show/select real GitHub repositories after the user connects GitHub.
+- The API may decrypt the current user's GitHub token server-side to call the GitHub MCP read-only catalog endpoint, but tokens are not exposed to the planner or UI.
+- Product resource sync rejects non-real catalog responses such as explicit mock-mode `source: "mock"` instead of accepting an empty mock catalog as usable data.
+- Stale placeholder prior-run GitHub resources are filtered out of planner context.
+- Google spreadsheet catalog sync remains future work and should follow the same authenticated read-only MCP/resource-cache pattern.
+
+## 2026-07-09: Serve Phase 14 Dashboards From Authenticated Read Models
+
+Decision:
+
+Phase 14 dashboards are served by `apps/api` through user-scoped read endpoints instead of being assembled only from transient web state. `GET /me/dashboard` aggregates connections, planner resources, recent Saga runs, platform artifacts, generated plans waiting for approval, and conversation history. `GET /me/runs`, `GET /me/artifacts`, and chat conversation endpoints expose the same durable slices separately.
+
+Reason:
+
+The product UI must show real server-side Saga state, approval state, artifacts, and connected-platform context. A dashboard assembled only from the current browser session would hide historical runs, lose approvals after refresh, and reintroduce simulator-style behavior.
+
+Consequences:
+
+- `apps/web` can render a modern chat-first workspace while preserving live Saga graph, event log, retry timeline, and payload inspector panels.
+- Dashboard state remains user-scoped through Auth.js session proxy headers and Postgres-backed repositories.
+- New dashboard panels update after chat planning, approvals, retries, connection changes, and artifact-producing execution without requiring a browser-only cache to be authoritative.

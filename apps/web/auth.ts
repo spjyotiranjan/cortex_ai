@@ -44,6 +44,14 @@ export const PROVIDER_CONNECT_MAX_AGE_SECONDS = 10 * 60;
 const database = createDatabase();
 const authRepository = new AuthRepository(database, new ConnectionRepository(database));
 
+const REQUIRED_GOOGLE_OAUTH_SCOPES = [
+  "openid",
+  "email",
+  "profile",
+  "https://www.googleapis.com/auth/spreadsheets",
+  "https://www.googleapis.com/auth/drive.metadata.readonly"
+];
+
 export const authOptions: NextAuthOptions = {
   secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET,
   session: {
@@ -300,9 +308,10 @@ function oauthProviders() {
         clientSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET,
         authorization: {
           params: {
-            scope: process.env.GOOGLE_OAUTH_SCOPES ?? "openid email profile https://www.googleapis.com/auth/spreadsheets",
+            scope: googleOAuthScope(),
             access_type: process.env.GOOGLE_OAUTH_ACCESS_TYPE ?? "offline",
-            prompt: process.env.GOOGLE_OAUTH_PROMPT ?? "consent"
+            prompt: process.env.GOOGLE_OAUTH_PROMPT ?? "consent",
+            include_granted_scopes: "true"
           }
         }
       })
@@ -314,6 +323,22 @@ function oauthProviders() {
   }
 
   return providers;
+}
+
+function googleOAuthScope() {
+  const scopes = new Set(REQUIRED_GOOGLE_OAUTH_SCOPES);
+  for (const scope of parseOAuthScope(process.env.GOOGLE_OAUTH_SCOPES)) {
+    scopes.add(scope);
+  }
+
+  return [...scopes].join(" ");
+}
+
+function parseOAuthScope(scope: string | undefined) {
+  return (scope ?? "")
+    .split(/[,\s]+/)
+    .map((value) => value.trim())
+    .filter(Boolean);
 }
 
 function linkedInOidcProvider(): OAuthConfig<LinkedInOidcProfile> {

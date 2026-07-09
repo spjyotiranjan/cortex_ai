@@ -17,12 +17,20 @@ The MVP must verify:
 - Memory extraction and retrieval correctness.
 - Knowledge graph Q&A correctness over prior runs, artifacts, platform snapshots, and user memories.
 
+## Production-Parity Test Boundary
+
+From Phase 12.7 onward, tests may use fake model responses, fake HTTP servers, fixtures, and contract doubles, but those fakes must live in test code or isolated test harnesses.
+
+Product runtime code must not require a local-only mock, simulator substitute, typed `userId` shortcut, deterministic planner fallback, or process-level platform token path to pass normal manual testing. E2E tests should exercise the same runtime path as production with environment-specific local values.
+
 ## Unit Tests
 
 Cover:
 
 - Shared schema parsing.
-- Planner fallback output.
+- Planner fail-closed behavior when OpenAI configuration or provider output is invalid.
+- Planner contract tests using fake LangChain model responses.
+- Source-less safe answer-only handling, including simple arithmetic.
 - Failure classification helpers.
 - Idempotency key generation.
 - BullMQ queue selection and derived job IDs.
@@ -59,16 +67,32 @@ Cover:
 - Web proxy rejects unauthenticated `/api/cortex/*` requests and forwards signed session user headers for authenticated requests.
 - API rejects signed session requests that try to access another user's run or connection.
 - API stores generated plans without enqueueing jobs before approval.
+- API previews, approves, rejects, and cancels generated plans with authenticated ownership checks.
+- API refuses to queue unapproved chat-generated plans.
+- Worker execution refuses runs whose `context.planReview.required` flag has not been approved.
 - API enqueues worker jobs.
 - Worker completes GitHub mock step.
 - GitHub real adapter maps repository metadata, commit responses, auth failures, and rate limits without making live network calls.
+- GitHub repository catalog sync maps `/user/repos` responses into planner resource context and stores them in connection metadata without exposing tokens.
 - Google real adapter maps worksheet reads, row updates, auth failures, and duplicate-prevention behavior without making live network calls.
 - LinkedIn real adapter maps approval-required, auth, rate-limit, validation, and successful publish responses without making live network calls.
 - Worker handles LinkedIn mock rate limit.
 - Worker handles LinkedIn connection-required and approval-required states without publishing.
 - Google mock upsert avoids duplicate rows.
 - Dead-letter metadata is persisted after max retry attempts.
-- OpenAI planner adapter handles valid plans, malformed model output, unsupported requests, and provider errors without side effects.
+- LangChain `ChatOpenAI` planner adapter handles valid plans, malformed model output, unsupported requests, and provider errors without side effects.
+- LangGraph planner graph fails closed on missing OpenAI configuration or invalid OpenAI output.
+- LangGraph planner graph preserves pending clarification state by `conversationId` and produces a plan after missing context is supplied.
+- LangGraph planner graph isolates thread state by user and does not preserve state for calls without `conversationId`.
+- LangGraph planner graph rejects unsupported or under-specified OpenAI-generated tool actions before returning a plan.
+- LangGraph planner graph returns canonical workflow subsets for GitHub-only, GitHub-summary, GitHub-plus-LinkedIn, GitHub-plus-Google, and full flagship variants.
+- LangGraph planner graph resolves GitHub, Google, and LinkedIn targets from API-provided resource context and stored defaults before asking the user.
+- LangGraph planner graph returns selection-oriented clarification when multiple connected resources match and connect/sync guidance when no resource exists.
+- LangGraph planner graph does not call MCP write/publish endpoints or enqueue worker jobs.
+- Planner emits canonical worker-compatible step IDs and action names for current-platform execution plans.
+- Resource context repository builds planner context from durable user connections, active GitHub repository sync, prior run context, and artifacts without exposing tokens to the planner or UI.
+- Product chat requests include API-built resource context and selected resource hints instead of raw repo owner/name or spreadsheet ID fields.
+- LangGraph approval interrupt tests prove a generated plan pauses before execution and resumes only after the API persists approval.
 - Memory retrieval returns only the authenticated user's memories.
 - Answer-only chat returns sourced responses without creating Saga runs or enqueueing side-effecting worker jobs.
 - Knowledge retrieval returns only the authenticated user's entities, memories, artifacts, and platform snapshots.
@@ -101,6 +125,7 @@ Cover:
 - Authenticated chat submission.
 - Answer-only chat responses with sources and freshness labels.
 - Generated plan review and approval.
+- Generated plan rejection and cancellation.
 - Run dashboard renders steps.
 - Retry timeline updates.
 - Payload inspector displays selected step data in advanced views.
@@ -138,8 +163,9 @@ Fixtures:
 - Sign in locally.
 - Submit a chat workflow request.
 - Submit an answer-only chat question about previous flows and confirm no side-effecting workflow runs.
-- Inspect and approve the generated plan.
+- Inspect the generated plan. After Phase 13, approve the generated plan and confirm execution starts only after approval.
 - Switch `mcp/github` to real mode and confirm a public or token-accessible repo produces real commit data.
+- After connecting GitHub, refresh planning resources and confirm the repository selector shows real connected-account repositories instead of placeholder prior-run values.
 - Simulate LinkedIn timeout.
 - Simulate LinkedIn auth error.
 - Connect LinkedIn in real mode and confirm an unapproved publish enters `WAITING_FOR_AUTH`.
@@ -149,3 +175,4 @@ Fixtures:
 - Restart worker during retry wait.
 - Confirm run resumes correctly.
 - Confirm no product-path runtime mock endpoint is needed for the E2E flow.
+- Confirm local and production runtime behavior differ only by env/config values, not alternate implementations.

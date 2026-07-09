@@ -115,6 +115,40 @@ Phase 11 implemented runtime cutover behavior:
 - The API OAuth start/callback endpoints remain for legacy direct API smoke tests and are not the primary product sign-in or connection path.
 - Direct typed `userId` remains only a transitional API smoke-test path.
 
+Phase 12/12.6 planner/chat behavior:
+
+- `apps/api` and `apps/web` have the chat surfaces and expect `apps/planner` to expose `/chat/route`, `/plan`, `/answer`, and `/tools/catalog` after the Phase 12.6 rebuild.
+- The rebuilt planner requires LangChain `ChatOpenAI` structured output for product runtime. Missing keys, provider errors, malformed output, unsupported actions, or missing required tool inputs fail closed with explicit planner errors.
+- Deterministic planner fallback is not part of the Phase 12.6 planner rebuild. Use fake LangChain model responses for isolated planner tests.
+- Planner requests include connected-account resource context whenever available: GitHub repositories/default branches, Google spreadsheets/worksheets, LinkedIn publish-capable identity metadata, user defaults, and relevant prior-run targets.
+- The planner emits canonical supported workflow subsets for related current-platform requests. GitHub summary-only and GitHub plus LinkedIn requests should not require unrelated Google Sheet context; Google logging requests still require a resolved Sheet target.
+- The planner should not ask for raw platform identifiers when resources can be fetched or retrieved. It should select a clear default, ask the user to choose among human-readable options when ambiguous, or ask the user to connect/sync the platform when no resource exists.
+- `apps/api` exposes `POST /chat/messages` through the authenticated web proxy, builds knowledge context from prior Saga runs, platform artifacts, and connected-resource context, calls the planner, validates the response, and stores chat messages plus planner audit records.
+- Execution-plan chat intents create a persisted generated plan and Saga run, but do not enqueue worker jobs. Full-plan approval and execution gating remain Phase 13.
+- Answer-only chat returns sourced answers from available persisted context and must not create side-effecting jobs.
+
+Phase 12.7 production-parity cleanup:
+
+- Local, staging, and production integrations should use the same runtime implementation paths with only env/config differences.
+- Process-level platform tokens, explicit mock integration modes, direct API OAuth smoke endpoints, MCP mock inspection routes, and simulator-only flows must be replaced with production paths, moved into isolated tests, removed, or documented as deferred future work.
+- Product manual testing should use Auth.js sessions, user-owned connected accounts, OpenAI-backed planner calls, approval gates, worker queues, and MCP boundaries.
+- Automated tests may keep fake model responses, fake HTTP servers, fixture payloads, and contract doubles.
+- `packages/orchestrator/src/resource-context.ts` now builds planner resource context from durable `user_connections.metadata`, active GitHub repository sync, prior `saga_runs.context`, and `platform_artifacts`.
+- `mcp/github` exposes `GET /tools/list-repositories` for authenticated read-only GitHub repository catalog discovery.
+- `apps/api` exposes `GET /me/resources` and `GET /me/resources/:platform`; it refreshes stale GitHub repository metadata through the MCP boundary before sending that same context to the planner in `POST /chat/messages`.
+- `apps/web` force-refreshes GitHub repository metadata through `/api/cortex/me/resources?refresh=true` when the authenticated workspace loads and after GitHub connects, so the repository dropdown is populated from the connected user's real GitHub account without requiring a manual first refresh.
+- `apps/web` uses chat plus resource selections from `/me/resources`; raw repo owner/name and Google Sheet ID fields are no longer part of the normal product workflow panel.
+- Active Google spreadsheet catalog sync remains future work. Available GitHub repositories come from the connected account catalog; Google and LinkedIn context currently comes from provider connection metadata, previous run context, and stored artifacts.
+
+Phase 13 full-plan approval behavior:
+
+- Execution-plan chat intents create generated plans and linked Saga runs, but the runs carry `context.planReview.required=true` and are not queued by chat.
+- `GET /plans/:planId` returns the exact generated plan version plus required connections, side-effecting steps, and expected outputs for user review.
+- `POST /plans/:planId/approve` records the approval decision in Postgres before queueing `saga.control`.
+- Approval also marks LinkedIn publish steps as approved by the full-plan review so the real LinkedIn adapter can publish only after the user approves the plan.
+- `POST /plans/:planId/reject` and `POST /plans/:planId/cancel` persist the decision and cancel the linked non-executing run.
+- The API and worker both gate execution: direct queue attempts for unapproved chat-generated runs fail, and stale queued jobs cannot move those runs to `RUNNING`.
+
 ## GitHub
 
 Initial capabilities:
@@ -163,6 +197,8 @@ Phase 5 worker path:
 Phase 7 real GitHub path:
 
 - The same `POST /tools/get-recent-commits` endpoint supports real and explicit mock modes.
+- The `GET /tools/list-repositories` endpoint lists repositories visible to the connected GitHub account and is used by the API to populate planner resource context.
+- Product resource sync rejects non-real GitHub catalog responses, such as explicit mock-mode `source: "mock"`, and records a connection metadata sync error so the UI can show why no repositories are available.
 - Real mode calls GitHub REST API endpoints for repository metadata and commits and is the Phase 11 default.
 - Real mode maps GitHub rate-limit headers into the shared error contract as `GITHUB_RATE_LIMIT` with `failureMode: "retryable"`.
 - Auth and permission failures map to `auth_required`.
@@ -176,7 +212,7 @@ Local credentials:
 - Put `GITHUB_INTEGRATION_MODE=real` in `mcp/github/.env.local` or omit it, because real mode is the Phase 11 default. `GITHUB_TOKEN=<token>` is optional for adapter smoke tests.
 - Public repositories can be read without a token, but unauthenticated GitHub REST calls have low limits.
 - Private repositories require token access to repository contents.
-- This local token path is for developer smoke tests only. The production GitHub path should use a per-user connected GitHub account once Phase 7.5 is implemented.
+- This local token path is for isolated adapter smoke tests only. Normal product-path runs, including local manual runs, should use a per-user connected GitHub account.
 
 ## Google Sheets
 
@@ -201,6 +237,7 @@ repo_url
 github_summary
 linkedin_status
 created_by
+request_metadata
 updated_at
 ```
 
@@ -223,9 +260,13 @@ Phase 5 worker path:
 Phase 8 real Google Sheets path:
 
 - The same `POST /tools/upsert-milestone` endpoint supports real and explicit mock modes. Real mode is the Phase 11 default.
-- Real mode requires a spreadsheet ID from the Saga step input or `GOOGLE_SHEETS_SPREADSHEET_ID`.
+- Real mode accepts either a spreadsheet ID or a spreadsheet title. When a title is provided, the adapter searches Google Drive for an exact spreadsheet-name match and reuses that spreadsheet before considering creation. It creates a new spreadsheet only when no exact title match exists.
+- If multiple spreadsheets have the same exact title, the adapter returns a validation failure instead of choosing one arbitrarily; the user should select a specific spreadsheet ID from the resource selector.
+- Title lookup requires `https://www.googleapis.com/auth/drive.metadata.readonly`. The OAuth flow always adds this required scope even when `GOOGLE_OAUTH_SCOPES` is set, but existing Google connections without that grant should reconnect rather than silently creating duplicate files.
 - The default worksheet is `Milestones`, configurable with `GOOGLE_SHEETS_WORKSHEET_NAME` or request `worksheetName`.
-- The adapter reads `A:I`, ensures the expected header row exists, searches column A for `workflowId`, updates the matching row, and appends only when no matching row exists.
+- The adapter ensures the requested worksheet exists, reads `A:ZZ`, ensures the expected header row exists, searches column A for `workflowId`, updates the matching row, and appends only when no matching row exists.
+- The worker forwards approved plan-requested visible sheet content as `planValues`; the adapter appends missing `planValues` columns to the right of `updated_at` and writes those values as normal cells.
+- The worker also forwards the Google plan step input, run command, selected request context, and dependency outputs as `requestMetadata`; the adapter writes that JSON into `request_metadata` for audit only, not as the primary sheet content.
 - Auth failures map to `auth_required`; rate limits and 5xx responses map to `retryable`; invalid sheet IDs map to `validation_failed`.
 - The worker persists the Google response as the `sheet_row` artifact exactly as it did in mock mode.
 
@@ -288,7 +329,7 @@ Expected secret categories:
 
 - Auth.js secret and provider configuration.
 - OpenAI API key and model configuration.
-- GitHub app or personal access token for local development only.
+- GitHub app or personal access token for isolated adapter smoke tests only.
 - Google OAuth client credentials.
 - LinkedIn OAuth client credentials.
 - Session/JWT secret for the local app.

@@ -118,6 +118,101 @@ describe("GitHubRecentCommitsService", () => {
     });
   });
 
+  it("lists real GitHub repositories for a connected account", async () => {
+    const requests: Array<{ url: string; authorization: string | null }> = [];
+    globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      requests.push({
+        url: String(url),
+        authorization: new Headers(init?.headers).get("authorization")
+      });
+      return jsonResponse(
+        [
+          {
+            id: 123,
+            name: "cortex-ai",
+            full_name: "octocat/cortex-ai",
+            html_url: "https://github.com/octocat/cortex-ai",
+            default_branch: "main",
+            description: "Connected repository",
+            private: false,
+            visibility: "public",
+            pushed_at: "2026-07-07T00:00:00.000Z",
+            owner: {
+              login: "octocat"
+            }
+          }
+        ],
+        {
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4999",
+          "x-ratelimit-used": "1",
+          "x-ratelimit-reset": "1782997200",
+          "x-ratelimit-resource": "core"
+        }
+      );
+    }) as typeof fetch;
+
+    const service = new GitHubRecentCommitsService({
+      mode: "real",
+      apiBaseUrl: "https://api.github.test",
+      apiVersion: "2022-11-28",
+      userAgent: "cortex-test",
+      commitLimit: 5,
+      repositoryListLimit: 10
+    });
+
+    const response = await service.listRepositories({ accessToken: "github_user_token" });
+
+    expect(requests).toEqual([
+      {
+        url: "https://api.github.test/user/repos?affiliation=owner%2Ccollaborator%2Corganization_member&sort=updated&direction=desc&per_page=10&page=1",
+        authorization: "Bearer github_user_token"
+      }
+    ]);
+    expect(response.source).toBe("github");
+    expect(response.repositories).toEqual([
+      expect.objectContaining({
+        fullName: "octocat/cortex-ai",
+        owner: "octocat",
+        name: "cortex-ai",
+        defaultBranch: "main",
+        url: "https://github.com/octocat/cortex-ai"
+      })
+    ]);
+    expect(response.rateLimit?.remaining).toBe(4999);
+  });
+
+  it("paginates repository listing up to the configured limit", async () => {
+    const requests: string[] = [];
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+      requests.push(String(url));
+      const page = new URL(String(url)).searchParams.get("page");
+      if (page === "1") {
+        return jsonResponse(Array.from({ length: 100 }, (_, index) => repositoryPayload(index + 1)));
+      }
+
+      return jsonResponse(Array.from({ length: 30 }, (_, index) => repositoryPayload(index + 101)));
+    }) as typeof fetch;
+
+    const service = new GitHubRecentCommitsService({
+      mode: "real",
+      apiBaseUrl: "https://api.github.test",
+      apiVersion: "2022-11-28",
+      userAgent: "cortex-test",
+      commitLimit: 5,
+      repositoryListLimit: 130
+    });
+
+    const response = await service.listRepositories({ accessToken: "github_user_token" });
+
+    expect(requests).toEqual([
+      "https://api.github.test/user/repos?affiliation=owner%2Ccollaborator%2Corganization_member&sort=updated&direction=desc&per_page=100&page=1",
+      "https://api.github.test/user/repos?affiliation=owner%2Ccollaborator%2Corganization_member&sort=updated&direction=desc&per_page=100&page=2"
+    ]);
+    expect(response.repositories).toHaveLength(130);
+    expect(response.repositories.at(-1)?.fullName).toBe("octocat/repo-130");
+  });
+
   it("maps GitHub rate-limit responses to retryable errors", async () => {
     globalThis.fetch = vi.fn(async () =>
       jsonResponse(
@@ -169,4 +264,21 @@ function jsonResponse(body: unknown, headers: Record<string, string> = {}, statu
       ...headers
     }
   });
+}
+
+function repositoryPayload(id: number) {
+  return {
+    id,
+    name: `repo-${id}`,
+    full_name: `octocat/repo-${id}`,
+    html_url: `https://github.com/octocat/repo-${id}`,
+    default_branch: "main",
+    description: null,
+    private: false,
+    visibility: "public",
+    pushed_at: "2026-07-07T00:00:00.000Z",
+    owner: {
+      login: "octocat"
+    }
+  };
 }

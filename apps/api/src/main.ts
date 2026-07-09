@@ -8,6 +8,7 @@ import {
   ForbiddenException,
   Get,
   Inject,
+  Logger,
   MessageEvent,
   Module,
   NotFoundException,
@@ -16,6 +17,7 @@ import {
   Query,
   Req,
   Res,
+  ServiceUnavailableException,
   Sse,
   UnauthorizedException
 } from "@nestjs/common";
@@ -23,29 +25,47 @@ import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import {
+  ChatMessageRequestSchema,
+  ChatMessageResponseSchema,
   DEFAULT_PORTS,
   FailureSimulationRequestSchema,
+  PlannerChatResponseSchema,
   SERVICE_NAMES,
   UserCommandSchema,
-  createHealthResponse
+  createHealthResponse,
+  type ChatMessageResponse,
+  type JsonValue,
+  type PlannerChatRequest,
+  type PlannerChatResponse,
+  type ToolCatalogItem
 } from "@cortex/shared";
 import {
   AuthRepository,
+  ChatRepository,
   ConnectionRepository,
+  GitHubResourceSyncService,
   GoogleOAuthClient,
   GoogleOAuthError,
   LinkedInOAuthClient,
   LinkedInOAuthError,
   McpExecutionStateError,
   McpWorkflowExecutor,
+  ResourceContextRepository,
   SagaRepository,
   createDatabase,
   createExecutionQueues,
   enqueueSagaRun,
   enqueueStepRetry,
   loadFlagshipFallbackPlan,
+  resourceContextToKnowledge,
   type Database,
-  type ExecutionQueues
+  type ExecutionQueues,
+  type GeneratedPlanRecord,
+  type SagaRunRecord,
+  type SagaRunSummaryRecord,
+  type UserArtifactRecord,
+  type UserConnectionRecord,
+  type UserResourceContext
 } from "@cortex/orchestrator";
 import { Observable } from "rxjs";
 import { GitHubOAuthClient, GitHubOAuthError } from "./github-oauth";
@@ -55,6 +75,8 @@ const EXECUTION_QUEUES = "EXECUTION_QUEUES";
 const GITHUB_OAUTH_CLIENT = "GITHUB_OAUTH_CLIENT";
 const GOOGLE_OAUTH_CLIENT = "GOOGLE_OAUTH_CLIENT";
 const LINKEDIN_OAUTH_CLIENT = "LINKEDIN_OAUTH_CLIENT";
+type ChatJsonRecord = Record<string, JsonValue>;
+const plannerClientLogger = new Logger("PlannerClient");
 
 @Controller()
 class HealthController {
@@ -68,7 +90,11 @@ class HealthController {
 class MeController {
   constructor(
     @Inject(AuthRepository) private readonly authRepository: AuthRepository,
-    @Inject(ConnectionRepository) private readonly connectionRepository: ConnectionRepository
+    @Inject(ConnectionRepository) private readonly connectionRepository: ConnectionRepository,
+    @Inject(ResourceContextRepository) private readonly resourceContextRepository: ResourceContextRepository,
+    @Inject(GitHubResourceSyncService) private readonly githubResourceSyncService: GitHubResourceSyncService,
+    @Inject(SagaRepository) private readonly sagaRepository: SagaRepository,
+    @Inject(ChatRepository) private readonly chatRepository: ChatRepository
   ) {}
 
   @Get()
@@ -90,12 +116,101 @@ class MeController {
       connections: await this.connectionRepository.listUserConnections(user.id)
     };
   }
+
+  @Get("dashboard")
+  async getDashboard(
+    @Req() request: FastifyRequest,
+    @Query("refresh") refresh?: string,
+    @Query("limit") limit?: string
+  ) {
+    const user = requireAuthenticatedUser(request);
+    const listLimit = parseLimit(limit, 20, 100);
+    await this.githubResourceSyncService.refreshUserRepositories(user.id, {
+      force: refresh === "true" || refresh === "1"
+    });
+
+    const [connections, resources, runs, artifacts, approvalQueue, conversations] = await Promise.all([
+      this.connectionRepository.listUserConnections(user.id),
+      this.resourceContextRepository.buildUserResourceContext(user.id),
+      this.sagaRepository.listUserRuns(user.id, { limit: listLimit }),
+      this.sagaRepository.listUserArtifacts(user.id, { limit: listLimit }),
+      this.chatRepository.listGeneratedPlansForUser(user.id, { status: "generated", limit: 20 }),
+      this.chatRepository.listConversationsForUser(user.id, { limit: 20 })
+    ]);
+
+    return {
+      userId: user.id,
+      generatedAt: new Date().toISOString(),
+      summary: buildDashboardSummary(connections, runs, artifacts, approvalQueue),
+      connections,
+      resources,
+      runs,
+      artifacts,
+      approvalQueue,
+      conversations
+    };
+  }
+
+  @Get("runs")
+  async listMyRuns(@Req() request: FastifyRequest, @Query("limit") limit?: string) {
+    const user = requireAuthenticatedUser(request);
+    return {
+      userId: user.id,
+      runs: await this.sagaRepository.listUserRuns(user.id, { limit: parseLimit(limit, 20, 100) })
+    };
+  }
+
+  @Get("artifacts")
+  async listMyArtifacts(@Req() request: FastifyRequest, @Query("limit") limit?: string) {
+    const user = requireAuthenticatedUser(request);
+    return {
+      userId: user.id,
+      artifacts: await this.sagaRepository.listUserArtifacts(user.id, { limit: parseLimit(limit, 20, 100) })
+    };
+  }
+
+  @Get("resources")
+  async listMyResources(@Req() request: FastifyRequest, @Query("refresh") refresh?: string) {
+    const user = requireAuthenticatedUser(request);
+    await this.githubResourceSyncService.refreshUserRepositories(user.id, {
+      force: refresh === "true" || refresh === "1"
+    });
+    return this.resourceContextRepository.buildUserResourceContext(user.id);
+  }
+
+  @Get("resources/:platform")
+  async listMyPlatformResources(
+    @Req() request: FastifyRequest,
+    @Param("platform") platform: string,
+    @Query("refresh") refresh?: string
+  ) {
+    const user = requireAuthenticatedUser(request);
+    const parsedPlatform = parseConnectionPlatform(platform);
+    if (!parsedPlatform) {
+      throw new BadRequestException(`Unsupported resource platform: ${platform}`);
+    }
+    if (parsedPlatform === "github") {
+      await this.githubResourceSyncService.refreshUserRepositories(user.id, {
+        force: refresh === "true" || refresh === "1"
+      });
+    }
+    const context = await this.resourceContextRepository.buildUserResourceContext(user.id);
+
+    return {
+      userId: context.userId,
+      generatedAt: context.generatedAt,
+      platform: parsedPlatform,
+      resources: context.resources[parsedPlatform],
+      default: context.defaults[parsedPlatform] ?? null
+    };
+  }
 }
 
 @Controller()
 class SagaController {
   constructor(
     @Inject(SagaRepository) private readonly sagaRepository: SagaRepository,
+    @Inject(ChatRepository) private readonly chatRepository: ChatRepository,
     @Inject(McpWorkflowExecutor) private readonly mcpWorkflowExecutor: McpWorkflowExecutor,
     @Inject(EXECUTION_QUEUES) private readonly executionQueues: ExecutionQueues
   ) {}
@@ -211,6 +326,7 @@ class SagaController {
       throw new NotFoundException(`Saga run not found: ${runId}`);
     }
     assertRunOwner(request, run.userId);
+    await assertRunApprovedForQueue(this.chatRepository, run.id, run.userId);
 
     return enqueueSagaRun(this.executionQueues, runId);
   }
@@ -250,7 +366,7 @@ class SagaController {
       await this.sagaRepository.patchStepInput(runId, stepId, {
         approved: true,
         approvedAt: new Date().toISOString(),
-        approvalSource: "simulator"
+        approvalSource: "workflow_workspace"
       });
       return await enqueueStepRetry(this.executionQueues, this.sagaRepository, runId, stepId);
     } catch (error) {
@@ -290,6 +406,392 @@ class SagaController {
       throw new NotFoundException(`Saga run not found: ${runId}`);
     }
     assertRunOwner(request, run.userId);
+  }
+}
+
+@Controller("chat")
+class ChatController {
+  constructor(
+    @Inject(ChatRepository) private readonly chatRepository: ChatRepository,
+    @Inject(SagaRepository) private readonly sagaRepository: SagaRepository,
+    @Inject(ResourceContextRepository) private readonly resourceContextRepository: ResourceContextRepository,
+    @Inject(GitHubResourceSyncService) private readonly githubResourceSyncService: GitHubResourceSyncService
+  ) {}
+
+  @Get("conversations")
+  async listConversations(@Req() request: FastifyRequest, @Query("limit") limit?: string) {
+    const user = requireAuthenticatedUser(request);
+    return {
+      userId: user.id,
+      conversations: await this.chatRepository.listConversationsForUser(user.id, {
+        limit: parseLimit(limit, 20, 100)
+      })
+    };
+  }
+
+  @Get("conversations/:conversationId")
+  async getConversation(
+    @Req() request: FastifyRequest,
+    @Param("conversationId") conversationId: string,
+    @Query("limit") limit?: string
+  ) {
+    const user = requireAuthenticatedUser(request);
+    const conversation = await this.chatRepository.getConversationForUser(user.id, conversationId);
+    if (!conversation) {
+      throw new NotFoundException(`Chat conversation not found: ${conversationId}`);
+    }
+
+    return {
+      userId: user.id,
+      conversation,
+      messages: await this.chatRepository.listMessagesForConversation(user.id, conversationId, {
+        limit: parseLimit(limit, 80, 200)
+      })
+    };
+  }
+
+  @Post("messages")
+  async createMessage(@Req() request: FastifyRequest, @Body() body: unknown): Promise<ChatMessageResponse> {
+    const user = requireAuthenticatedUser(request);
+    const parsed = ChatMessageRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+
+    const conversation = await this.createOrGetConversation(user.id, parsed.data.conversationId, parsed.data.message);
+    const userMessage = await this.chatRepository.addMessage({
+      conversationId: conversation.id,
+      userId: user.id,
+      role: "user",
+      content: parsed.data.message,
+      payload: toJsonRecord({ context: parsed.data.context })
+    });
+
+    await this.githubResourceSyncService.refreshUserRepositories(user.id);
+    const resourceContext = await this.resourceContextRepository.buildUserResourceContext(user.id);
+    const plannerContext = mergePlannerContext(resourceContext, parsed.data.context);
+    const knowledge = [
+      ...(await this.chatRepository.buildKnowledgeContext(user.id)),
+      ...resourceContextToKnowledge(resourceContext)
+    ];
+    const plannerResponse = await requestPlannerChat({
+      userId: user.id,
+      conversationId: conversation.id,
+      message: parsed.data.message,
+      context: plannerContext,
+      knowledge,
+      toolCatalog: defaultPlannerToolCatalog()
+    });
+
+    await this.chatRepository.recordPlannerAudit({
+      conversationId: conversation.id,
+      messageId: userMessage.id,
+      userId: user.id,
+      intent: plannerResponse.intent,
+      audit: plannerResponse.audit
+    });
+
+    let assistantContent = "";
+    let assistantPayload: ChatJsonRecord = {};
+    let status = "answered";
+    let planId: string | null = null;
+    let runId: string | null = null;
+
+    if (plannerResponse.intent === "answer") {
+      assistantContent = plannerResponse.answer?.text ?? "";
+      assistantPayload = toJsonRecord({ answer: plannerResponse.answer });
+    }
+
+    if (plannerResponse.intent === "clarification") {
+      assistantContent = plannerResponse.clarificationQuestion ?? "";
+      assistantPayload = toJsonRecord({ clarificationQuestion: plannerResponse.clarificationQuestion });
+      status = "clarification_required";
+    }
+
+    if (plannerResponse.intent === "unsupported") {
+      assistantContent = plannerResponse.unsupportedReason ?? "";
+      assistantPayload = toJsonRecord({ unsupportedReason: plannerResponse.unsupportedReason });
+      status = "unsupported";
+    }
+
+    if (plannerResponse.intent === "execution_plan") {
+      if (!plannerResponse.plan) {
+        throw new BadRequestException("Planner did not return an execution plan.");
+      }
+
+      const generatedAt = new Date().toISOString();
+      const run = await this.sagaRepository.createRun({
+        userId: user.id,
+        command: parsed.data.message,
+        context: deepMergeJson(plannerContext, {
+          planReview: {
+            required: true,
+            status: "generated",
+            generatedAt
+          }
+        })
+      });
+      const plannedRun = await this.sagaRepository.storePlan(run.id, plannerResponse.plan);
+      const generatedPlan = await this.chatRepository.createGeneratedPlan({
+        conversationId: conversation.id,
+        messageId: userMessage.id,
+        runId: plannedRun.id,
+        userId: user.id,
+        plan: plannerResponse.plan,
+        model: plannerResponse.audit.model
+      });
+
+      planId = generatedPlan.id;
+      runId = plannedRun.id;
+      await this.sagaRepository.patchRunContext(
+        plannedRun.id,
+        {
+          planReview: {
+            required: true,
+            planId,
+            planVersion: generatedPlan.version,
+            status: "generated",
+            generatedAt
+          }
+        },
+        "run.plan_review_generated"
+      );
+      status = "plan_generated";
+      assistantContent = `Generated workflow plan: ${generatedPlan.summary}`;
+      assistantPayload = toJsonRecord({
+        planId,
+        runId,
+        planVersion: generatedPlan.version,
+        plan: plannerResponse.plan
+      });
+    }
+
+    const assistantMessage = await this.chatRepository.addMessage({
+      conversationId: conversation.id,
+      userId: user.id,
+      role: "assistant",
+      content: assistantContent,
+      intent: plannerResponse.intent,
+      payload: assistantPayload
+    });
+
+    return ChatMessageResponseSchema.parse({
+      conversationId: conversation.id,
+      messageId: userMessage.id,
+      assistantMessageId: assistantMessage.id,
+      intent: plannerResponse.intent,
+      answer: plannerResponse.answer,
+      planId,
+      runId,
+      status,
+      clarificationQuestion: plannerResponse.clarificationQuestion,
+      unsupportedReason: plannerResponse.unsupportedReason
+    });
+  }
+
+  private async createOrGetConversation(userId: string, conversationId: string | undefined, message: string) {
+    try {
+      return await this.chatRepository.createOrGetConversation(userId, conversationId, message);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Chat conversation not found")) {
+        throw new NotFoundException(error.message);
+      }
+
+      throw error;
+    }
+  }
+}
+
+@Controller("plans")
+class PlansController {
+  constructor(
+    @Inject(ChatRepository) private readonly chatRepository: ChatRepository,
+    @Inject(SagaRepository) private readonly sagaRepository: SagaRepository,
+    @Inject(EXECUTION_QUEUES) private readonly executionQueues: ExecutionQueues
+  ) {}
+
+  @Get(":planId")
+  async previewPlan(@Req() request: FastifyRequest, @Param("planId") planId: string) {
+    const user = requireAuthenticatedUser(request);
+    const plan = await this.getOwnedPlan(user.id, planId);
+    const run = await this.getLinkedRun(plan);
+
+    return planReviewResponse(plan, run);
+  }
+
+  @Post(":planId/approve")
+  async approvePlan(@Req() request: FastifyRequest, @Param("planId") planId: string, @Body() body: unknown) {
+    const user = requireAuthenticatedUser(request);
+    const plan = await this.getOwnedPlan(user.id, planId);
+    const run = await this.getLinkedRun(plan);
+    assertPlanCanReceiveDecision(plan);
+    assertRunCanReceivePlanDecision(run, "approve");
+
+    const approvedAt = new Date().toISOString();
+    const approvedPlan = await this.chatRepository.approveGeneratedPlan({
+      planId: plan.id,
+      userId: user.id,
+      approvedBy: user.id,
+      metadata: {
+        approvedAt,
+        approvalSource: "full_plan_review",
+        planVersion: plan.version
+      }
+    });
+    if (!approvedPlan) {
+      throw new NotFoundException(`Generated plan not found: ${planId}`);
+    }
+
+    await this.sagaRepository.patchRunContext(
+      run.id,
+      {
+        planReview: {
+          required: true,
+          planId: approvedPlan.id,
+          planVersion: approvedPlan.version,
+          status: "approved",
+          approvedAt,
+          approvedBy: user.id
+        }
+      },
+      "run.plan_approved"
+    );
+    await this.approvePlanSideEffectSteps(run.id, approvedPlan, approvedAt, user.id);
+
+    const queued = await enqueueSagaRun(this.executionQueues, run.id);
+    const updatedRun = await this.sagaRepository.getRun(run.id);
+
+    return planReviewResponse(approvedPlan, updatedRun ?? run, queued);
+  }
+
+  @Post(":planId/reject")
+  async rejectPlan(@Req() request: FastifyRequest, @Param("planId") planId: string, @Body() body: unknown) {
+    const user = requireAuthenticatedUser(request);
+    const plan = await this.getOwnedPlan(user.id, planId);
+    const run = await this.getLinkedRun(plan);
+    assertPlanCanReceiveDecision(plan);
+    assertRunCanReceivePlanDecision(run, "reject");
+
+    const reason = decisionReason(body, "Rejected by user.");
+    const rejectedPlan = await this.chatRepository.rejectGeneratedPlan({
+      planId: plan.id,
+      userId: user.id,
+      rejectedBy: user.id,
+      reason
+    });
+    if (!rejectedPlan) {
+      throw new NotFoundException(`Generated plan not found: ${planId}`);
+    }
+
+    await this.closeRunForPlan(run, rejectedPlan, "rejected", reason, user.id);
+    const updatedRun = await this.sagaRepository.getRun(run.id);
+
+    return planReviewResponse(rejectedPlan, updatedRun ?? run);
+  }
+
+  @Post(":planId/cancel")
+  async cancelPlan(@Req() request: FastifyRequest, @Param("planId") planId: string, @Body() body: unknown) {
+    const user = requireAuthenticatedUser(request);
+    const plan = await this.getOwnedPlan(user.id, planId);
+    const run = await this.getLinkedRun(plan);
+    assertPlanCanReceiveDecision(plan);
+    assertRunCanReceivePlanDecision(run, "cancel");
+
+    const reason = decisionReason(body, "Cancelled by user.");
+    const cancelledPlan = await this.chatRepository.cancelGeneratedPlan({
+      planId: plan.id,
+      userId: user.id,
+      cancelledBy: user.id,
+      reason
+    });
+    if (!cancelledPlan) {
+      throw new NotFoundException(`Generated plan not found: ${planId}`);
+    }
+
+    await this.closeRunForPlan(run, cancelledPlan, "cancelled", reason, user.id);
+    const updatedRun = await this.sagaRepository.getRun(run.id);
+
+    return planReviewResponse(cancelledPlan, updatedRun ?? run);
+  }
+
+  private async getOwnedPlan(userId: string, planId: string) {
+    const plan = await this.chatRepository.getGeneratedPlanForUser(planId, userId);
+    if (!plan) {
+      throw new NotFoundException(`Generated plan not found: ${planId}`);
+    }
+
+    return plan;
+  }
+
+  private async getLinkedRun(plan: GeneratedPlanRecord) {
+    if (!plan.runId) {
+      throw new BadRequestException(`Generated plan ${plan.id} is not linked to a Saga run.`);
+    }
+
+    const run = await this.sagaRepository.getRun(plan.runId);
+    if (!run) {
+      throw new NotFoundException(`Saga run not found for generated plan: ${plan.runId}`);
+    }
+
+    if (run.userId !== plan.userId) {
+      throw new ForbiddenException("Generated plan run does not belong to the plan owner.");
+    }
+
+    return run;
+  }
+
+  private async approvePlanSideEffectSteps(
+    runId: string,
+    plan: GeneratedPlanRecord,
+    approvedAt: string,
+    approvedBy: string
+  ) {
+    for (const step of plan.plan.steps) {
+      if (step.platform === "linkedin" && step.action === "publish_post") {
+        await this.sagaRepository.patchStepInput(runId, step.id, {
+          approved: true,
+          approvedAt,
+          approvedBy,
+          approvedPlanId: plan.id,
+          approvedPlanVersion: plan.version,
+          approvalSource: "full_plan_review"
+        });
+      }
+    }
+  }
+
+  private async closeRunForPlan(
+    run: SagaRunRecord,
+    plan: GeneratedPlanRecord,
+    status: "rejected" | "cancelled",
+    reason: string,
+    actorId: string
+  ) {
+    const decidedAt = new Date().toISOString();
+    await this.sagaRepository.patchRunContext(
+      run.id,
+      {
+        planReview: {
+          required: true,
+          planId: plan.id,
+          planVersion: plan.version,
+          status,
+          reason,
+          decidedAt,
+          decidedBy: actorId
+        }
+      },
+      status === "rejected" ? "run.plan_rejected" : "run.plan_cancelled"
+    );
+
+    if (run.status !== "CANCELLED") {
+      await this.sagaRepository.transitionRun(run.id, "CANCELLED", {
+        mode: "plan_review",
+        planId: plan.id,
+        status,
+        reason
+      });
+    }
   }
 }
 
@@ -657,6 +1159,157 @@ async function requestLinkedInFailureConfig(method: "GET" | "POST", body?: unkno
   return payload;
 }
 
+async function assertRunApprovedForQueue(chatRepository: ChatRepository, runId: string, userId: string) {
+  const review = await chatRepository.getRunPlanReview(runId, userId);
+  if (!review.requiresApproval || review.approved) {
+    return;
+  }
+
+  throw new BadRequestException(
+    `Generated plan ${review.plan?.id ?? "unknown"} must be approved before queueing run ${runId}.`
+  );
+}
+
+function planReviewResponse(plan: GeneratedPlanRecord, run: SagaRunRecord, queued: unknown = null) {
+  return {
+    plan,
+    run,
+    review: buildPlanReviewSummary(plan),
+    queued
+  };
+}
+
+function buildDashboardSummary(
+  connections: UserConnectionRecord[],
+  runs: SagaRunSummaryRecord[],
+  artifacts: UserArtifactRecord[],
+  approvalQueue: GeneratedPlanRecord[]
+) {
+  const connectedPlatforms = new Set(
+    connections
+      .filter((connection) => connection.status === "connected")
+      .map((connection) => connection.platform)
+  );
+  const activeRuns = runs.filter((run) => !["COMPLETED", "FAILED", "CANCELLED"].includes(run.status)).length;
+  const needsAttention = runs.filter(
+    (run) =>
+      run.failedSteps > 0 ||
+      run.waitingSteps > 0 ||
+      run.retryingSteps > 0 ||
+      run.status === "PARTIALLY_COMPLETE_RETRYING"
+  ).length;
+
+  return {
+    connectedPlatforms: connectedPlatforms.size,
+    activeRuns,
+    totalRuns: runs.length,
+    pendingApprovals: approvalQueue.length,
+    artifacts: artifacts.length,
+    needsAttention,
+    latestRun: runs[0]
+      ? {
+          id: runs[0].id,
+          status: runs[0].status,
+          updatedAt: runs[0].updatedAt
+        }
+      : null,
+    latestArtifact: artifacts[0]
+      ? {
+          id: artifacts[0].id,
+          platform: artifacts[0].platform,
+          artifactType: artifacts[0].artifactType,
+          updatedAt: artifacts[0].updatedAt
+        }
+      : null
+  };
+}
+
+function buildPlanReviewSummary(plan: GeneratedPlanRecord) {
+  const requiredConnections = Array.from(
+    new Set(
+      plan.plan.steps
+        .filter((step) => step.platform !== "system")
+        .map((step) => step.platform)
+    )
+  );
+  const sideEffectingSteps = plan.plan.steps.filter(isSideEffectingStep).map((step) => ({
+    id: step.id,
+    platform: step.platform,
+    action: step.action,
+    risk: sideEffectRisk(step.platform, step.action)
+  }));
+
+  return {
+    summary: plan.summary,
+    version: plan.version,
+    status: plan.status,
+    requiredConnections,
+    sideEffectingSteps,
+    estimatedOutputs: plan.plan.steps.map((step) => estimatedStepOutput(step.platform, step.action))
+  };
+}
+
+function assertPlanCanReceiveDecision(plan: GeneratedPlanRecord) {
+  if (plan.status !== "generated") {
+    throw new BadRequestException(`Generated plan ${plan.id} cannot be decided from status ${plan.status}.`);
+  }
+}
+
+function assertRunCanReceivePlanDecision(run: SagaRunRecord, action: "approve" | "reject" | "cancel") {
+  if (run.status === "READY") {
+    return;
+  }
+
+  throw new BadRequestException(`Cannot ${action} plan for run ${run.id} from status ${run.status}.`);
+}
+
+function decisionReason(body: unknown, fallback: string) {
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    const reason = (body as { reason?: unknown }).reason;
+    if (typeof reason === "string" && reason.trim()) {
+      return reason.trim();
+    }
+  }
+
+  return fallback;
+}
+
+function isSideEffectingStep(step: GeneratedPlanRecord["plan"]["steps"][number]) {
+  return step.platform === "linkedin" || step.platform === "google";
+}
+
+function sideEffectRisk(platform: string, action: string) {
+  if (platform === "linkedin" && action === "publish_post") {
+    return "Publishes a professional post to the connected LinkedIn account.";
+  }
+
+  if (platform === "google" && action === "upsert_milestone") {
+    return "Writes or updates a milestone row in the selected Google Sheet.";
+  }
+
+  return "No external write is expected.";
+}
+
+function estimatedStepOutput(platform: string, action: string) {
+  if (platform === "github") {
+    return "GitHub repository context and recent commit artifact.";
+  }
+
+  if (platform === "system") {
+    return "Generated milestone summary from approved read context.";
+  }
+
+  if (platform === "linkedin") {
+    return "LinkedIn draft and, after approval, published post artifact.";
+  }
+
+  if (platform === "google") {
+    return "Idempotent Google Sheets milestone row artifact.";
+  }
+
+  return `${platform}.${action} result artifact.`;
+}
+
 function assertLegacyMockEndpointsEnabled() {
   if (process.env.ENABLE_LEGACY_MOCK_ENDPOINTS !== "true") {
     throw new NotFoundException("Legacy mock endpoints are disabled for product runtime.");
@@ -667,12 +1320,161 @@ function linkedInMcpBaseUrl() {
   return process.env.MCP_LINKEDIN_URL ?? `http://localhost:${DEFAULT_PORTS.linkedinMcp}`;
 }
 
+async function requestPlannerChat(input: PlannerChatRequest): Promise<PlannerChatResponse> {
+  let response: Response;
+  plannerClientLogger.log(
+    `planner.request userId=${input.userId} conversationId=${input.conversationId ?? "none"} message="${truncateForLog(
+      input.message
+    )}" knowledge=${input.knowledge.length} contextKeys=${Object.keys(input.context).join(",") || "none"}`
+  );
+  try {
+    response = await fetch(`${plannerBaseUrl()}/chat/route`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(input)
+    });
+  } catch (error) {
+    throw new ServiceUnavailableException(`Planner service is unavailable: ${messageFromUnknown(error)}`);
+  }
+
+  const text = await response.text();
+  const payload = parseJsonPayload(text);
+  plannerClientLogger.log(`planner.response status=${response.status} bytes=${text.length}`);
+  if (!response.ok) {
+    const errorPayload = payload ?? { message: "Planner service rejected the chat request." };
+    plannerClientLogger.warn(`planner.error status=${response.status} payload=${truncateForLog(JSON.stringify(errorPayload))}`);
+    if (response.status >= 500) {
+      throw new ServiceUnavailableException(errorPayload);
+    }
+    throw new BadRequestException(errorPayload);
+  }
+
+  const parsed = PlannerChatResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    plannerClientLogger.warn(
+      `planner.invalid_response issues=${truncateForLog(JSON.stringify(parsed.error.flatten()))} payload=${truncateForLog(text, 2000)}`
+    );
+    throw new BadRequestException({
+      message: "Planner returned an invalid chat response.",
+      issues: parsed.error.flatten()
+    });
+  }
+
+  return parsed.data;
+}
+
+function defaultPlannerToolCatalog(): ToolCatalogItem[] {
+  return [
+    {
+      platform: "github",
+      action: "get_recent_commits",
+      description: "Read repository metadata, recent commits, pull requests, and issues for the connected GitHub account.",
+      sideEffect: false,
+      requiredInputs: ["repoOwner", "repoName"],
+      optionalInputs: ["branch"]
+    },
+    {
+      platform: "system",
+      action: "generate_milestone_summary",
+      description: "Summarize retrieved platform context into professional milestone text.",
+      sideEffect: false,
+      requiredInputs: ["sourceStepId"],
+      optionalInputs: ["tone"]
+    },
+    {
+      platform: "linkedin",
+      action: "publish_post",
+      description: "Create a LinkedIn post only after explicit user approval.",
+      sideEffect: true,
+      requiredInputs: ["sourceStepId", "approved"],
+      optionalInputs: ["visibility"]
+    },
+    {
+      platform: "google",
+      action: "upsert_milestone",
+      description: "Upsert a milestone row into a connected Google Sheet by stable workflow identity.",
+      sideEffect: true,
+      requiredInputs: ["projectName", "milestone"],
+      optionalInputs: ["spreadsheetId", "spreadsheetTitle", "worksheetName"]
+    }
+  ];
+}
+
+function plannerBaseUrl() {
+  return process.env.PLANNER_URL ?? `http://localhost:${DEFAULT_PORTS.planner}`;
+}
+
+function parseJsonPayload(text: string) {
+  if (!text) {
+    return null;
+  }
+
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return { message: text };
+  }
+}
+
+function truncateForLog(value: string, limit = 400) {
+  const compact = value.replace(/\s+/g, " ").trim();
+  if (compact.length <= limit) {
+    return compact;
+  }
+
+  return `${compact.slice(0, limit)}...`;
+}
+
+function toJsonRecord(value: unknown): ChatJsonRecord {
+  return JSON.parse(JSON.stringify(value ?? {})) as ChatJsonRecord;
+}
+
+function mergePlannerContext(resourceContext: UserResourceContext, requestContext: Record<string, JsonValue>) {
+  return deepMergeJson(toJsonRecord(resourceContext), toJsonRecord(requestContext));
+}
+
+function deepMergeJson(left: ChatJsonRecord, right: ChatJsonRecord): ChatJsonRecord {
+  const merged: ChatJsonRecord = { ...left };
+  for (const [key, value] of Object.entries(right)) {
+    const existing = merged[key];
+    if (isJsonRecord(existing) && isJsonRecord(value)) {
+      merged[key] = deepMergeJson(existing, value);
+    } else {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+function isJsonRecord(value: unknown): value is ChatJsonRecord {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function messageFromUnknown(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function requiredQuery(value: string | undefined, name: string) {
   if (typeof value === "string" && value.length > 0) {
     return value;
   }
 
   throw new BadRequestException(`${name} is required.`);
+}
+
+function parseLimit(value: string | undefined, fallback: number, max: number) {
+  if (!value) {
+    return fallback;
+  }
+
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) {
+    throw new BadRequestException("limit must be a number.");
+  }
+
+  return Math.min(Math.max(Math.trunc(parsed), 1), max);
 }
 
 interface AuthenticatedRequestUser {
@@ -854,7 +1656,7 @@ function webBaseUrl() {
 }
 
 @Module({
-  controllers: [HealthController, MeController, SagaController, ConnectionsController],
+  controllers: [HealthController, MeController, SagaController, ChatController, PlansController, ConnectionsController],
   providers: [
     {
       provide: DATABASE,
@@ -868,6 +1670,21 @@ function webBaseUrl() {
       provide: SagaRepository,
       useFactory: (database: Database) => new SagaRepository(database),
       inject: [DATABASE]
+    },
+    {
+      provide: ChatRepository,
+      useFactory: (database: Database) => new ChatRepository(database),
+      inject: [DATABASE]
+    },
+    {
+      provide: ResourceContextRepository,
+      useFactory: (database: Database) => new ResourceContextRepository(database),
+      inject: [DATABASE]
+    },
+    {
+      provide: GitHubResourceSyncService,
+      useFactory: (connectionRepository: ConnectionRepository) => new GitHubResourceSyncService(connectionRepository),
+      inject: [ConnectionRepository]
     },
     {
       provide: AuthRepository,

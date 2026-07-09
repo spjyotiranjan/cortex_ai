@@ -7,6 +7,7 @@ import {
   encryptToken
 } from "../src/connection-repository";
 import type { Database } from "../src/database";
+import { ResourceContextRepository, resourceContextToKnowledge } from "../src/resource-context";
 
 describe("connection token encryption", () => {
   it("encrypts tokens without storing plaintext", () => {
@@ -341,5 +342,154 @@ describe("connection token encryption", () => {
 
     expect(queries).toHaveLength(3);
     expect(queries[2]).toContain("INSERT INTO user_connections");
+  });
+
+  it("builds planner resource context from connections, prior runs, and artifacts", async () => {
+    const db = {
+      query: async (text, values) => {
+        expect(values).toEqual(["user_1"]);
+        const sql = String(text);
+
+        if (sql.includes("FROM user_connections")) {
+          return {
+            rows: [
+              {
+                id: "conn_github",
+                user_id: "user_1",
+                platform: "github",
+                status: "connected",
+                external_account_id: "gh_1",
+                external_account_login: "octocat",
+                scopes: ["repo", "read:user"],
+                metadata: {
+                  repositories: [
+                    {
+                      fullName: "octocat/cortex-ai",
+                      defaultBranch: "main",
+                      isDefault: true
+                    }
+                  ],
+                  resourceSync: {
+                    github: {
+                      status: "ok",
+                      refreshedAt: "2026-07-07T00:00:00.000Z",
+                      repositoryCount: 1
+                    }
+                  }
+                },
+                updated_at: new Date("2026-07-07T00:00:00.000Z")
+              },
+              {
+                id: "conn_google",
+                user_id: "user_1",
+                platform: "google",
+                status: "connected",
+                external_account_id: "google_1",
+                external_account_login: "user@example.com",
+                scopes: ["openid", "email", "https://www.googleapis.com/auth/spreadsheets"],
+                metadata: {},
+                updated_at: new Date("2026-07-07T00:01:00.000Z")
+              },
+              {
+                id: "conn_linkedin",
+                user_id: "user_1",
+                platform: "linkedin",
+                status: "connected",
+                external_account_id: "linkedin_1",
+                external_account_login: "user@example.com",
+                scopes: ["openid", "profile", "email", "w_member_social"],
+                metadata: { name: "Demo User" },
+                updated_at: new Date("2026-07-07T00:02:00.000Z")
+              }
+            ]
+          };
+        }
+
+        if (sql.includes("FROM saga_runs")) {
+          return {
+            rows: [
+              {
+                id: "run_1",
+                context: {
+                  repoOwner: "example",
+                  repoName: "cortex-ai",
+                  branch: "main",
+                  spreadsheetId: "sheet_123",
+                  worksheetName: "Milestones"
+                },
+                updated_at: new Date("2026-07-07T00:03:00.000Z")
+              }
+            ]
+          };
+        }
+
+        if (sql.includes("FROM platform_artifacts")) {
+          return {
+            rows: [
+              {
+                id: "artifact_github",
+                run_id: "run_1",
+                platform: "github",
+                artifact_type: "recent_commits",
+                payload: {
+                  repository: {
+                    fullName: "octocat/cortex-ai",
+                    defaultBranch: "main"
+                  }
+                },
+                url: "https://github.com/octocat/cortex-ai",
+                updated_at: new Date("2026-07-07T00:04:00.000Z")
+              }
+            ]
+          };
+        }
+
+        throw new Error(`Unexpected query: ${sql}`);
+      },
+      transaction: async (callback) => callback(db),
+      close: async () => undefined
+    } satisfies Database;
+
+    const repository = new ResourceContextRepository(db);
+    const context = await repository.buildUserResourceContext("user_1");
+
+    expect(context.resources.github.repositories[0]).toMatchObject({
+      fullName: "octocat/cortex-ai",
+      branch: "main",
+      isDefault: true
+    });
+    expect(context.resources.github.repositories).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          fullName: "example/cortex-ai"
+        })
+      ])
+    );
+    expect(context.defaults.github?.repository.fullName).toBe("octocat/cortex-ai");
+    expect(context.resources.github.connections[0].resourceSync).toMatchObject({
+      github: {
+        status: "ok",
+        repositoryCount: 1
+      }
+    });
+    expect(context.resources.google.spreadsheets[0]).toMatchObject({
+      spreadsheetId: "sheet_123",
+      worksheetName: "Milestones"
+    });
+    expect(context.resources.linkedin.identities[0]).toMatchObject({
+      authorUrn: "urn:li:person:linkedin_1",
+      publishCapable: true
+    });
+
+    expect(resourceContextToKnowledge(context)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "connection",
+          id: "conn_github",
+          platform: "github",
+          text: expect.stringContaining("octocat/cortex-ai")
+        })
+      ])
+    );
   });
 });

@@ -31,6 +31,14 @@ interface GoogleUserInfoResponse {
   picture?: string;
 }
 
+const REQUIRED_GOOGLE_OAUTH_SCOPES = [
+  "openid",
+  "email",
+  "profile",
+  "https://www.googleapis.com/auth/spreadsheets",
+  "https://www.googleapis.com/auth/drive.metadata.readonly"
+];
+
 export class GoogleOAuthError extends Error {
   constructor(message: string, readonly raw: JsonRecord = {}) {
     super(message);
@@ -139,13 +147,22 @@ export function googleOAuthConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     callbackUrl:
       env.GOOGLE_OAUTH_CALLBACK_URL ??
       `${(env.API_URL ?? "http://localhost:4000").replace(/\/$/, "")}/connections/google/oauth/callback`,
-    scopes: parseScope(env.GOOGLE_OAUTH_SCOPES ?? "openid email profile https://www.googleapis.com/auth/spreadsheets"),
+    scopes: googleOAuthScopesFromEnv(env),
     authorizeUrl: env.GOOGLE_OAUTH_AUTHORIZE_URL ?? "https://accounts.google.com/o/oauth2/v2/auth",
     tokenUrl: env.GOOGLE_OAUTH_TOKEN_URL ?? "https://oauth2.googleapis.com/token",
     userInfoUrl: env.GOOGLE_USERINFO_URL ?? "https://openidconnect.googleapis.com/v1/userinfo",
     accessType: env.GOOGLE_OAUTH_ACCESS_TYPE ?? "offline",
     prompt: env.GOOGLE_OAUTH_PROMPT ?? "consent"
   };
+}
+
+export function googleOAuthScopesFromEnv(env: NodeJS.ProcessEnv = process.env) {
+  const scopes = new Set(REQUIRED_GOOGLE_OAUTH_SCOPES);
+  for (const scope of parseScope(env.GOOGLE_OAUTH_SCOPES)) {
+    scopes.add(scope);
+  }
+
+  return [...scopes];
 }
 
 function parseScope(scope: string | undefined) {

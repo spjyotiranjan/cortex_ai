@@ -18,7 +18,11 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 - Phase 9 LinkedIn OAuth, real adapter mode, and approval-gated publishing are implemented.
 - Phase 10 Auth.js sessions and durable product user identity are implemented.
 - Phase 11 real runtime cutover and mock retirement is implemented for product runtime defaults.
-- Next roadmap: Phase 12 OpenAI-backed planner and chat intent routing, Phase 13 full-plan approval for side-effecting execution, Phase 14 chat-first UI, Phase 15 user knowledge graph plus pgvector memory, Phase 16 general current-platform execution and Q&A, Phase 17 hardening/deployment.
+- Phase 12 API/web chat surfaces, chat persistence, generated-plan persistence, and shared contracts are implemented.
+- Phase 12.6 planner source is implemented: `apps/planner` is a small LangGraph/LangChain/FastAPI service compatible with existing API contracts. It supports answer-only chat, full flagship plans, related current-platform plan subsets, and clarification state.
+- Phase 12.7 production-parity cleanup is implemented for the current chat path: the API builds planner resource context from connected-account metadata, actively synced GitHub repositories, prior runs, and artifacts; `/me/resources` exposes that context; and the web workspace uses chat plus resource selections instead of raw repo/sheet command inputs.
+- Phase 13 full-plan review and approval is implemented: chat-generated plans are previewed, approved, rejected, or cancelled through persisted API state; approved plans enqueue execution; and workers refuse unapproved chat-generated runs.
+- Later roadmap: Phase 14 chat-first UI, Phase 15 user knowledge graph plus pgvector memory, Phase 16 general current-platform execution and Q&A, Phase 17 hardening/deployment.
 
 ## Directory Tree
 
@@ -47,17 +51,42 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |       +-- saga-repository.db.test.ts
 |   |       +-- saga-state.test.ts
 |   +-- planner/
-|   |   +-- contracts.py
+|   |   +-- .env.local
 |   |   +-- main.py
+|   |   +-- models.py
+|   |   +-- graph.py
+|   |   +-- llm.py
+|   |   +-- tools.py
 |   |   +-- requirements.txt
 |   |   +-- tests/
-|   |       +-- test_contracts.py
+|   |       +-- test_planner.py
 |   +-- web/
 |   |   +-- app/
 |   |   |   +-- api/health/route.ts
 |   |   |   +-- globals.css
 |   |   |   +-- layout.tsx
-|   |   |   +-- page.tsx
+|   |   |   +-- page.tsx              (thin entry: WorkspaceProvider + HomeContent)
+|   |   |   +-- providers.tsx
+|   |   +-- components/
+|   |   |   +-- WorkspaceProvider.tsx  (context, all state, all actions)
+|   |   |   +-- AuthPanel.tsx          (sign-in / sign-up UI)
+|   |   |   +-- TopBar.tsx             (global header with status)
+|   |   |   +-- dashboard/
+|   |   |   |   +-- DashboardColumn.tsx     (shell + view switcher + metrics)
+|   |   |   |   +-- SourcesPanel.tsx        (connected platform cards)
+|   |   |   |   +-- RunsPanel.tsx           (run list + draggable canvas)
+|   |   |   |   +-- ApprovalsPanel.tsx      (plan approval queue)
+|   |   |   |   +-- ArtifactsPanel.tsx      (platform artifact history)
+|   |   |   |   +-- ConversationsPanel.tsx  (saved conversation list)
+|   |   |   |   +-- OperationsPanel.tsx     (event log, retry timeline, payload inspector)
+|   |   |   +-- chat/
+|   |   |       +-- ChatColumn.tsx       (shell wrapper)
+|   |   |       +-- ChatPanel.tsx        (input + message list)
+|   |   |       +-- ResourcePanel.tsx    (resource selectors + sync)
+|   |   |       +-- PlanReviewPanel.tsx  (plan steps, side effects, approve/reject)
+|   |   +-- lib/
+|   |   |   +-- types.ts    (all shared UI types, view constants)
+|   |   |   +-- utils.ts    (API helpers, formatters, status utils)
 |   |   +-- next.config.mjs
 |   |   +-- package.json
 |   |   +-- tsconfig.json
@@ -71,6 +100,7 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   +-- decisions.md
 |   +-- implementation-plan.md
 |   +-- integration-notes.md
+|   +-- langgraph-planner.md
 |   +-- local-development.md
 |   +-- repo-map.md
 |   +-- saga-and-idempotency.md
@@ -81,6 +111,9 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   +-- migrations/
 |   |       +-- 001_saga_state.sql
 |   |       +-- 002_user_connections.sql
+|   |       +-- 003_auth_identity.sql
+|   |       +-- 004_chat_planner.sql
+|   |       +-- 005_plan_review.sql
 |   +-- redis/
 +-- mcp/
 |   +-- github/
@@ -112,6 +145,8 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   +-- package.json
 |   |   +-- tsconfig.json
 |   |   +-- src/
+|   |   |   +-- auth-repository.ts
+|   |   |   +-- chat-repository.ts
 |   |   |   +-- connection-repository.ts
 |   |   |   +-- database.ts
 |   |   |   +-- execution-queues.ts
@@ -120,12 +155,14 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   |   +-- linkedin-oauth-client.ts
 |   |   |   +-- mcp-workflow-executor.ts
 |   |   |   +-- mock-mcp-workflow-executor.ts
+|   |   |   +-- resource-context.ts
 |   |   |   +-- saga-repository.ts
 |   |   |   +-- saga-state.ts
 |   |   |   +-- index.ts
 |   |   +-- test/
 |   |       +-- connection-repository.test.ts
 |   |       +-- execution-queues.test.ts
+|   |       +-- plan-approval.test.ts
 |   +-- shared/
 |       +-- fixtures/
 |       +-- package.json
@@ -140,6 +177,7 @@ Use this file before deep traversal. It does not replace the architecture docs; 
     +-- check-health.mjs
     +-- env-loader.mjs
     +-- migrate.mjs
+    +-- python-run.mjs
     +-- run-api-db-tests.mjs
     +-- run-with-env.mjs
 ```
@@ -166,6 +204,18 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 GET /health
 GET /me
 GET /me/connections
+GET /me/dashboard
+GET /me/runs
+GET /me/artifacts
+GET /me/resources
+GET /me/resources/:platform
+GET /chat/conversations
+GET /chat/conversations/:conversationId
+POST /chat/messages
+GET /plans/:planId
+POST /plans/:planId/approve
+POST /plans/:planId/reject
+POST /plans/:planId/cancel
 POST /commands
 GET /runs/:runId
 GET /runs/:runId/events
@@ -194,7 +244,16 @@ POST /simulate/failure
 
 Notes:
 
-- `POST /commands` validates `UserCommand`, creates a Saga run, stores the deterministic flagship fallback plan, and enqueues `saga.control` for worker execution.
+- `GET /me/resources` returns user-scoped planner resource context for connected GitHub repositories, Google Sheets, and LinkedIn publish identities when available from durable connection metadata, active GitHub repository sync, prior Saga contexts, or platform artifacts. `?refresh=true` forces a GitHub repository refresh through `mcp/github`.
+- `GET /me/resources/:platform` returns the platform slice for `github`, `google`, or `linkedin`; `GET /me/resources/github?refresh=true` forces GitHub repository sync.
+- `GET /me/dashboard` returns the Phase 14 workspace aggregate for the authenticated user: connection status, planner resources, recent Saga runs, platform artifacts, generated plans awaiting approval, conversations, and summary counts. `?refresh=true` forces GitHub repository refresh before building the aggregate.
+- `GET /me/runs` and `GET /me/artifacts` return user-scoped dashboard lists backed by Postgres Saga state and artifacts.
+- `GET /chat/conversations` and `GET /chat/conversations/:conversationId` return user-owned conversation history for the chat timeline.
+- `POST /chat/messages` requires an authenticated session header from the web proxy, refreshes stale GitHub repository context, persists the conversation message, builds planner context from `/me/resources`, calls `apps/planner`, stores planner audit data, and returns sourced answers or generated plans. Execution-plan intents create a Saga run with `context.planReview.required=true` and do not enqueue worker jobs.
+- `GET /plans/:planId` returns a user-owned generated plan, its linked Saga run, required connections, side-effecting steps, and estimated outputs for review.
+- `POST /plans/:planId/approve` persists approval for the exact generated plan version, marks the linked run as approved, patches LinkedIn publish step approval metadata when present, and enqueues `saga.control`.
+- `POST /plans/:planId/reject` and `POST /plans/:planId/cancel` persist the user decision and cancel the linked non-executing Saga run.
+- `POST /commands` validates `UserCommand`, creates a Saga run, stores the deterministic flagship fallback plan, and enqueues `saga.control` for worker execution. This is retained as a legacy/direct smoke path and is no longer the primary web product path.
 - `GET /runs/:runId` returns durable Postgres-backed run state and step state.
 - `POST /runs/:runId/mock-execution` and `POST /runs/:runId/mock-mcp-execution` are legacy smoke endpoints and are disabled by default in Phase 11 product runtime.
 - `POST /runs/:runId/queue` enqueues an existing persisted run into `saga.control`.
@@ -222,7 +281,7 @@ POST /api/auth/connect/:provider
 GET/POST/DELETE /api/cortex/*
 ```
 
-The Phase 11 web app uses Auth.js sessions, signs in through Google/GitHub/LinkedIn/email-password, connects providers through a signed `/api/auth/connect/:provider` intent before Auth.js OAuth, and proxies authenticated product API calls through `/api/cortex/*`. Product OAuth provider env vars are loaded by `apps/web`; the direct API OAuth endpoints above are transitional smoke-test surfaces. The workflow workspace submits commands to `apps/api`, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, can manually retry eligible steps, and can approve a blocked LinkedIn publish step. The user-facing LinkedIn failure toggle has been removed.
+The Phase 14 web app uses Auth.js sessions, signs in through Google/GitHub/LinkedIn/email-password, connects providers through a signed `/api/auth/connect/:provider` intent before Auth.js OAuth, and proxies authenticated product API calls through `/api/cortex/*`. Product OAuth provider env vars are loaded by `apps/web`; the direct API OAuth endpoints above are transitional smoke-test surfaces. The workspace is chat-first and also renders server-backed dashboards from `GET /me/dashboard` for connected platform insights, approval queue, recent runs, artifact history, and conversation history. It sends chat messages to `POST /chat/messages`, force-refreshes GitHub resources when the authenticated workspace loads or GitHub connects, lets the user choose known GitHub/Google resources when available, accepts a Google spreadsheet file name and worksheet tab for new write targets, reviews generated plans through `GET /plans/:planId`, approves/rejects/cancels plans through the Phase 13 plan endpoints, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, manually retries eligible steps, and approves a blocked LinkedIn publish step when needed. The raw repo owner/name and Google Sheet ID command panel has been removed from the primary product UI.
 
 ### `apps/worker` on port `4100`
 
@@ -237,9 +296,13 @@ The worker runs BullMQ processors for `saga.control`, `github.read`, `linkedin.p
 
 ```http
 GET /health
+GET /tools/catalog
+POST /chat/route
+POST /plan
+POST /answer
 ```
 
-The planner currently exposes health and shared Pydantic contracts. A planning endpoint is not implemented yet.
+These are required compatibility endpoints for the Phase 12.6 planner rebuild. The service uses FastAPI, LangGraph, and LangChain `ChatOpenAI`; it returns `PlannerChatResponse` JSON compatible with `packages/shared/src/contracts.ts`, supports answer-only questions such as arithmetic, produces canonical worker-compatible execution plans and supported ordered subsets for current-platform workflows, and fails closed on provider/configuration/validation errors. Product runtime does not include deterministic fallback behavior. Required platform resources are resolved from API-provided connected-account resource context, defaults, prior runs, or user selection; users should not normally type raw repo owners, repo names, LinkedIn author URNs, or Google spreadsheet IDs.
 
 ### MCP Services
 
@@ -253,6 +316,7 @@ Implemented operations:
 
 ```http
 POST http://localhost:5101/tools/get-recent-commits
+GET  http://localhost:5101/tools/list-repositories
 
 POST http://localhost:5102/tools/draft-post
 POST http://localhost:5102/tools/publish-post
@@ -275,13 +339,19 @@ The GitHub, Google, and LinkedIn MCP services default to real adapter mode after
 
 ## Planned Product Direction
 
-The Phase 10 Auth.js identity surface is implemented. Future planned API work now begins with runtime mock retirement, chat messages, answer-only knowledge Q&A, generated plan approval, and knowledge graph and memory management before hardening/deployment.
+The Phase 12 API/web chat surface, Phase 12.6 planner service, Phase 12.7 resource-context cleanup, and Phase 13 full-plan approval gate are implemented. Future API work begins with the broader chat-first UI and memory/knowledge graph phases.
+
+Production-parity rule for Phase 12.7+:
+
+- Local development and production use the same runtime implementation path.
+- Differences belong in env/config/secrets, sandbox accounts, service URLs, model names, and infrastructure endpoints.
+- Local-only product implementations, simulator-only substitutes, runtime mocks, and fake adapters must be replaced, moved into tests, removed, or documented as future work before later phases depend on them.
 
 Upcoming product endpoints are tracked in `docs/api-contracts.md` under planned product API direction.
 
 ## Database Tables
 
-Created by `infra/postgres/migrations/001_saga_state.sql`, `infra/postgres/migrations/002_user_connections.sql`, and `infra/postgres/migrations/003_auth_identity.sql`:
+Created by `infra/postgres/migrations/001_saga_state.sql`, `infra/postgres/migrations/002_user_connections.sql`, `infra/postgres/migrations/003_auth_identity.sql`, `infra/postgres/migrations/004_chat_planner.sql`, and `infra/postgres/migrations/005_plan_review.sql`:
 
 ```text
 schema_migrations
@@ -296,6 +366,10 @@ auth_provider_accounts
 user_password_credentials
 user_connections
 oauth_connection_states
+chat_conversations
+chat_messages
+generated_plans
+planner_audit_records
 ```
 
 Meaning:
@@ -311,6 +385,10 @@ Meaning:
 - `user_password_credentials`: email-password credential hashes for app users.
 - `user_connections`: per-user platform connection metadata and encrypted token material.
 - `oauth_connection_states`: short-lived OAuth CSRF state records.
+- `chat_conversations`: user-scoped chat threads.
+- `chat_messages`: persisted user, assistant, and system chat messages.
+- `generated_plans`: planner-generated execution plans with review status, exact version, approval/rejection/cancellation metadata, and linked Saga run.
+- `planner_audit_records`: prompt hash, provider/model metadata, status, and rejection/source metadata for planner calls.
 
 ## Root Scripts
 
@@ -343,11 +421,12 @@ Saga persistence:
 - `apps/api/test/saga-repository.db.test.ts`
 - `infra/postgres/migrations/001_saga_state.sql`
 
-Mock MCP workflow execution:
+MCP workflow execution:
 
-- `packages/orchestrator/src/mock-mcp-workflow-executor.ts`
+- `packages/orchestrator/src/mcp-workflow-executor.ts`
 - `packages/orchestrator/src/execution-queues.ts`
 - `packages/orchestrator/test/execution-queues.test.ts`
+- `packages/orchestrator/test/plan-subset-execution.test.ts`
 - `apps/api/test/mock-mcp-workflow-executor.db.test.ts`
 - `mcp/github/src/main.ts`
 - `mcp/github/src/github-client.ts`
@@ -362,11 +441,40 @@ Simulator UI and event stream:
 - `apps/api/src/main.ts`
 - `packages/orchestrator/src/saga-repository.ts`
 
+Phase 12.6 planner rebuild:
+
+- `apps/planner/main.py` planned
+- `apps/planner/models.py` planned
+- `apps/planner/graph.py` planned
+- `apps/planner/llm.py` planned
+- `apps/planner/tools.py` planned
+- `apps/planner/requirements.txt` planned
+- `apps/planner/tests/test_planner.py` planned
+- `docs/langgraph-planner.md`
+- `apps/api/src/main.ts`
+- `apps/web/app/page.tsx`
+- `packages/orchestrator/src/chat-repository.ts`
+- `packages/orchestrator/src/resource-context.ts`
+- `packages/shared/src/contracts.ts`
+- `infra/postgres/migrations/004_chat_planner.sql`
+- `infra/postgres/migrations/005_plan_review.sql`
+
+Plan review and approval:
+
+- `packages/orchestrator/src/chat-repository.ts`
+- `packages/orchestrator/src/saga-repository.ts`
+- `packages/orchestrator/src/mcp-workflow-executor.ts`
+- `packages/orchestrator/test/plan-approval.test.ts`
+- `apps/api/src/main.ts`
+- `apps/web/app/page.tsx`
+- `apps/web/app/globals.css`
+
 User connections and GitHub OAuth:
 
 - `infra/postgres/migrations/002_user_connections.sql`
 - `infra/postgres/migrations/003_auth_identity.sql`
 - `packages/orchestrator/src/auth-repository.ts`
+- `packages/orchestrator/src/github-resource-sync.ts`
 - `apps/api/src/github-oauth.ts`
 - `packages/orchestrator/src/connection-repository.ts`
 - `apps/api/src/main.ts`
@@ -399,17 +507,18 @@ LinkedIn integration:
 - `mcp/linkedin/test/linkedin-client.test.ts`
 - `apps/web/app/page.tsx`
 
-The API files under `apps/api/src/database.ts`, `apps/api/src/saga-repository.ts`, `apps/api/src/saga-state.ts`, `apps/api/src/fallback-plan.ts`, and `apps/api/src/mock-mcp-workflow-executor.ts` are compatibility re-exports from `@cortex/orchestrator`.
+The API files under `apps/api/src/database.ts`, `apps/api/src/saga-repository.ts`, `apps/api/src/saga-state.ts`, `apps/api/src/fallback-plan.ts`, and `apps/api/src/mock-mcp-workflow-executor.ts` are compatibility re-exports from `@cortex/orchestrator`. The active runtime executor implementation lives in `packages/orchestrator/src/mcp-workflow-executor.ts`; `packages/orchestrator/src/mock-mcp-workflow-executor.ts` only preserves old `MockMcp...` aliases for legacy tests/imports.
 
 Contracts:
 
 - `packages/shared/src/contracts.ts`
-- `apps/planner/contracts.py`
+- `apps/planner/models.py` planned
 - `packages/shared/fixtures/`
 
 Runtime scripts:
 
 - `scripts/env-loader.mjs`
+- `scripts/python-run.mjs`
 - `scripts/run-with-env.mjs`
 - `scripts/check-health.mjs`
 - `scripts/migrate.mjs`

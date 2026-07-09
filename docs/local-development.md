@@ -65,18 +65,23 @@ Expected outcome:
 Phase 10+ local target:
 
 - Local development should behave like production with different environment values.
+- From Phase 12.7 onward, local development must use production-parity runtime code. Only env/config/secrets, sandbox accounts, service URLs, model names, and local infrastructure endpoints should differ.
 - Users sign in through Auth.js sessions instead of typing `userId`.
 - Platform workflows use real connected accounts for GitHub, Google, and LinkedIn.
 - The planner uses OpenAI-backed structured planning.
+- The web workspace sends chat requests and resource selections through `/api/cortex/chat/messages`; it does not require raw repo owner/name or Google Sheet ID fields in the normal product path.
+- The API builds planner resource context through `GET /me/resources` from connected-account metadata, active GitHub repository sync, prior runs, and artifacts.
 - Users approve the full generated plan before execution.
+- Phase 13 approval uses `GET /plans/:planId`, `POST /plans/:planId/approve`, `POST /plans/:planId/reject`, and `POST /plans/:planId/cancel`.
 - Postgres stores conversations, plans, Saga state, artifacts, the user knowledge graph, platform snapshots, and pgvector-backed memory.
 - Runtime mocks and simulator failure toggles are not part of the product path.
+- Fake model or platform responses belong in automated tests, contract tests, or explicitly isolated test harnesses, not normal manual local runs.
 
 ## Dev Commands
 
 ```bash
 npm install
-python -m pip install -r apps/planner/requirements.txt
+node scripts/python-run.mjs -- -m pip install -r apps/planner/requirements.txt
 docker compose -f infra/docker-compose.yml up -d postgres redis
 npm run db:migrate
 npm run build
@@ -84,7 +89,7 @@ npm run typecheck
 npm run lint
 npm run test
 npm run test:db
-npm run test:planner
+node scripts/python-run.mjs -- -m pytest apps/planner/tests
 ```
 
 Start all services in one terminal:
@@ -375,9 +380,9 @@ Expected outcome:
 
 ## Phase 7 Real GitHub Integration
 
-GitHub remains behind the MCP boundary. Mock mode is still the default, so local development works without credentials.
+GitHub remains behind the MCP boundary. Phase 11 made real adapter mode the default; explicit mock mode is only for isolated contract tests.
 
-The `GITHUB_TOKEN` path below is for local developer smoke tests only. CORTEX AI is a multi-user app; production users should connect their own GitHub accounts through the future User Connections/OAuth flow.
+The `GITHUB_TOKEN` path below is for isolated local adapter smoke tests only. Normal product-path local runs should use the signed-in user's connected GitHub account.
 
 Put local GitHub settings in:
 
@@ -399,6 +404,8 @@ Optional settings:
 GITHUB_API_BASE_URL=https://api.github.com
 GITHUB_API_VERSION=2022-11-28
 GITHUB_USER_AGENT=cortex-ai-local
+GITHUB_REPOSITORY_LIST_LIMIT=100
+GITHUB_RESOURCE_SYNC_TTL_MS=300000
 ```
 
 Restart `mcp/github` after changing the env file. If you use root `npm run dev`, stop it and start it again so `scripts/run-with-env.mjs` reloads `mcp/github/.env.local`.
@@ -418,7 +425,22 @@ Expected real-mode response:
 - `commits` contains real recent commits with GitHub commit URLs.
 - `rateLimit` contains GitHub REST API rate-limit metadata when GitHub returns those headers.
 
-To run the full worker path with real GitHub data, set the workflow workspace or `POST /commands` context to the same `repoOwner`, `repoName`, and `branch`. The `fetch_github_context` step stores the real GitHub response as the durable `recent_commits` artifact, and downstream retries reuse that completed step output.
+Smoke-test the connected-account repository catalog endpoint with a user token:
+
+```bash
+curl http://localhost:5101/tools/list-repositories \
+  -H "Authorization: Bearer <connected_user_github_access_token>"
+```
+
+Expected repository-catalog response:
+
+- `source` is `github`.
+- `repositories` contains repositories visible to the connected account.
+- Each repository includes `fullName`, `owner`, `name`, `defaultBranch`, and `url`.
+
+In the product UI, the authenticated workspace calls `GET /api/cortex/me/resources?refresh=true` on load and again after GitHub connects. The API asks `mcp/github` for the real repository catalog, stores it in `user_connections.metadata`, and returns the synced repositories to the planner/resource selector. The GitHub MCP paginates `/user/repos` up to `GITHUB_REPOSITORY_LIST_LIMIT`, which defaults to 100 and is capped at 500. The `Planning resources -> Refresh` button forces the same sync manually. If the GitHub MCP service is in mock mode, the API records a sync error instead of treating an empty mock catalog as usable product data.
+
+For direct API smoke tests only, set `POST /commands` context to the same `repoOwner`, `repoName`, and `branch`. The product chat path should resolve the target repository from the signed-in user's connected GitHub resources or ask the user to select one. The `fetch_github_context` step stores the real GitHub response as the durable `recent_commits` artifact, and downstream retries reuse that completed step output.
 
 ## Phase 7.5 GitHub User Connections
 
@@ -451,7 +473,7 @@ GITHUB_OAUTH_CLIENT_SECRET=<github_oauth_app_client_secret>
 GITHUB_OAUTH_SCOPES=repo read:user user:email
 ```
 
-Put the same `AUTH_PROXY_SECRET` in `apps/api/.env.local`, or put it in root `.env.local`, so the web proxy and API agree on signed session-user headers. Do not put product-path GitHub OAuth client values in `apps/api/.env.local`.
+Put the same `AUTH_PROXY_SECRET` and `CONNECTION_TOKEN_ENCRYPTION_KEY` in `apps/api/.env.local`, or put them in root `.env.local`, so the web proxy and API agree on signed session-user headers and the API can refresh read-only GitHub repository catalogs. Do not put product-path GitHub OAuth client values in `apps/api/.env.local`.
 
 Put the same encryption key in `apps/worker/.env.local`:
 
@@ -496,7 +518,7 @@ Create a Google OAuth client in Google Cloud Console:
 5. Add authorized JavaScript origin `http://localhost:3000`.
 6. Add authorized redirect URI `http://localhost:3000/api/auth/callback/google`.
 
-Make sure the target spreadsheet is shared with the connected Google account. Use the spreadsheet ID from the URL:
+Make sure the target spreadsheet is shared with the connected Google account. Product flows should discover or remember available spreadsheets through the connected account and ask the user to choose when needed. For direct smoke tests, the spreadsheet ID can still be copied from the URL:
 
 ```text
 https://docs.google.com/spreadsheets/d/<spreadsheetId>/edit
@@ -511,10 +533,12 @@ NEXTAUTH_URL=http://localhost:3000
 CONNECTION_TOKEN_ENCRYPTION_KEY=<same_generated_base64_key_used_by_worker>
 GOOGLE_OAUTH_CLIENT_ID=<google_oauth_client_id>
 GOOGLE_OAUTH_CLIENT_SECRET=<google_oauth_client_secret>
-GOOGLE_OAUTH_SCOPES=openid email profile https://www.googleapis.com/auth/spreadsheets
+GOOGLE_OAUTH_SCOPES=openid email profile https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.metadata.readonly
 GOOGLE_OAUTH_ACCESS_TYPE=offline
 GOOGLE_OAUTH_PROMPT=consent
 ```
+
+The runtime treats `GOOGLE_OAUTH_SCOPES` as additive and always requests the required Google sign-in, Sheets, and Drive metadata scopes. If an existing local Google connection was created before Drive metadata was required, reconnect Google once so the account grants the new permission.
 
 Put the same `AUTH_PROXY_SECRET` in `apps/api/.env.local`, or put it in root `.env.local`, so the web proxy and API agree on signed session-user headers. Do not put product-path Google OAuth client values in `apps/api/.env.local`.
 
@@ -532,6 +556,8 @@ Set Google MCP real mode in `mcp/google/.env.local`:
 ```text
 GOOGLE_INTEGRATION_MODE=real
 GOOGLE_SHEETS_WORKSHEET_NAME=Milestones
+GOOGLE_DRIVE_API_BASE_URL=https://www.googleapis.com/drive/v3
+# GOOGLE_SHEETS_SPREADSHEET_TITLE=CORTEX Milestones
 ```
 
 Restart `npm run dev`, open `http://localhost:3000`, and sign in with Google or sign in with email-password and click `Connect Google`.
@@ -539,8 +565,8 @@ Restart `npm run dev`, open `http://localhost:3000`, and sign in with Google or 
 Then run the workflow with:
 
 - The signed-in Auth.js user.
-- A real `Sheet ID`.
-- `worksheetName` omitted unless you need a non-default tab name.
+- A discovered or selected Google spreadsheet from the connected account resource context, or a typed spreadsheet file name when the run should create a new spreadsheet.
+- `worksheetName` selected from resource context, typed in the workspace, or omitted when the default tab is correct.
 
 Expected real Google outcome:
 
@@ -619,16 +645,104 @@ Phase 11 product-path development assumes:
 - Legacy mock endpoints remain disabled unless a test explicitly sets `ENABLE_LEGACY_MOCK_ENDPOINTS=true`.
 - MCP `/mock/*` routes remain disabled unless a contract test explicitly sets `ENABLE_MCP_MOCK_ENDPOINTS=true`.
 
-For normal manual testing, use `http://localhost:3000`, sign in, connect all required providers, enter a real repo and Sheet ID, run the workflow, approve the LinkedIn publish step when it waits for approval, and verify the final artifacts in the Saga state.
+For normal manual testing, use `http://localhost:3000`, sign in, connect all required providers, let the app retrieve or reuse available GitHub, Google, and LinkedIn resources, choose or confirm the target resource when the UI/planner asks, run the workflow, approve the LinkedIn publish step when it waits for approval, and verify the final artifacts in the Saga state.
 
 ## Development Safety
 
 - Use real connected accounts for product-path testing after Phase 11.
+- Keep local and production runtime behavior aligned after Phase 12.7. Do not introduce a local-only implementation that will be replaced later; either implement the production path, move the behavior into tests, remove it, or document it as future work.
 - Keep all external side effects gated behind full-plan approval.
 - Allow answer-only chat to use audited read-only retrieval or refresh without creating side-effecting Saga execution.
 - Keep LinkedIn publish gated by explicit approval even after full-plan approval unless the approved plan includes publishing.
 - Do not let UI-only simulation replace server-side Saga, approval, retry, or memory behavior.
 - Use automated test doubles for failure cases instead of product runtime mocks.
+
+## Phase 12 Planner and Chat
+
+Put OpenAI planner settings in `apps/planner/.env.local` or root `.env.local`:
+
+```text
+OPENAI_API_KEY=<openai_api_key>
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_PLANNER_MODEL=gpt-4.1-mini
+OPENAI_PLANNER_TIMEOUT_SECONDS=20
+OPENAI_PLANNER_TEMPERATURE=0
+OPENAI_PLANNER_MAX_RETRIES=2
+PLANNER_LOG_LEVEL=INFO
+```
+
+`OPENAI_API_KEY` is required for product-path chat planning. Without it, the rebuilt `apps/planner` must fail closed on `/chat/route`, `/plan`, and `/answer` instead of creating a fake plan.
+
+Planner and API terminals log chat routing internals during development. Planner logs include route start, selected intent, model actions, plan steps, clarification questions, and provider errors. API logs include planner request summaries, response status, and Zod validation issues if the planner response does not match the TypeScript contract.
+
+Do not use deterministic planner fallback in product runtime or planner tests. Planner tests should fake LangChain model responses when a real OpenAI call is not desired.
+
+The planner source is implemented for the Phase 12.6 simplified rebuild. Install planner requirements with:
+
+```bash
+node scripts/python-run.mjs -- -m pip install -r apps/planner/requirements.txt
+```
+
+After Postgres is running and migrations are applied:
+
+```bash
+docker compose -f infra/docker-compose.yml up -d postgres redis
+npm run db:migrate
+npm run dev
+```
+
+Use the web app at `http://localhost:3000`, sign in, and send a chat message. The web app calls `POST /api/cortex/chat/messages`, which proxies to `apps/api` `POST /chat/messages`.
+
+Phase 12.6 planner rebuild target behavior:
+
+- Answer-only messages return sourced answers from persisted prior Saga runs and platform artifacts.
+- Safe general answer-only messages, such as `what is 4 + 5`, may return source-less answers.
+- Execution messages create a persisted generated plan and a Saga run in `READY` state.
+- Execution messages require full-plan approval before the run is queued.
+- Execution messages can create supported canonical subsets, such as GitHub summary only or GitHub plus LinkedIn, without asking for unrelated Google Sheet resources.
+- Execution messages resolve GitHub repositories, Google spreadsheets/worksheets, and LinkedIn publish identity from API-built connected-account resource context, defaults, prior runs, artifacts, or user selection. Raw repo owner/name and spreadsheet IDs are not normal user-facing inputs.
+- The web app fetches `GET /api/cortex/me/resources` and sends selected resource hints as `selectedResources` in the chat context.
+- Chat-generated plans are not queued for worker execution until Phase 13 approval endpoints exist.
+- Phase 13 approval endpoints now exist. Use the plan-review panel in the web workspace to approve, reject, or cancel a generated plan.
+- Clarification and unsupported responses are stored as assistant messages and do not create Saga runs.
+- `POST /chat/route` is backed by a LangGraph graph and uses `userId + conversationId` as planner thread state when present.
+- OpenAI calls go through LangChain `ChatOpenAI`; custom direct HTTP calls are not part of the planner runtime.
+- Planner calls without `conversationId` use ephemeral graph threads and do not preserve state.
+- If the planner asks for a missing resource selection, answering in the same conversation can complete the pending plan instead of starting over.
+- If platform resources are ambiguous, the planner should ask the user to choose from readable options. If resources are missing, it should ask the user to connect or sync the platform.
+- OpenAI-generated plans are rejected before returning to the API when they use unsupported tool actions or omit required tool inputs.
+- Missing OpenAI configuration, provider failures, malformed model JSON, or invalid model-generated tool calls return explicit planner errors by default.
+- Planner audit records include LangGraph metadata for debugging graph routing.
+
+## Phase 13 Plan Approval
+
+After a chat message returns an execution plan:
+
+1. The web workspace fetches `GET /api/cortex/plans/<planId>`.
+2. Review the required connections, side-effecting steps, expected outputs, and generated Saga graph.
+3. Click `Approve and run`.
+4. The web app calls `POST /api/cortex/plans/<planId>/approve`.
+5. The API persists the approval, patches LinkedIn publish approval metadata when present, queues `saga.control`, and the existing run event stream starts showing execution.
+
+Manual API smoke path:
+
+```bash
+curl http://localhost:4000/plans/<planId>
+curl -X POST http://localhost:4000/plans/<planId>/approve -H "Content-Type: application/json" -d "{}"
+curl -X POST http://localhost:4000/plans/<planId>/reject -H "Content-Type: application/json" -d "{\"reason\":\"Not this version.\"}"
+curl -X POST http://localhost:4000/plans/<planId>/cancel -H "Content-Type: application/json" -d "{\"reason\":\"User cancelled.\"}"
+```
+
+The product path should call those endpoints through `/api/cortex/*` so Auth.js session headers are signed by the web proxy.
+
+Planner service smoke endpoints:
+
+```http
+GET  http://localhost:5000/tools/catalog
+POST http://localhost:5000/chat/route
+POST http://localhost:5000/plan
+POST http://localhost:5000/answer
+```
 
 ## Planned Phase 10+ Environment Categories
 
@@ -644,7 +758,7 @@ GITHUB_OAUTH_CLIENT_SECRET=<github_oauth_app_client_secret>
 GITHUB_OAUTH_SCOPES=repo read:user user:email
 GOOGLE_OAUTH_CLIENT_ID=<google_oauth_client_id>
 GOOGLE_OAUTH_CLIENT_SECRET=<google_oauth_client_secret>
-GOOGLE_OAUTH_SCOPES=openid email profile https://www.googleapis.com/auth/spreadsheets
+GOOGLE_OAUTH_SCOPES=openid email profile https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.metadata.readonly
 GOOGLE_OAUTH_ACCESS_TYPE=offline
 GOOGLE_OAUTH_PROMPT=consent
 LINKEDIN_OAUTH_CLIENT_ID=<linkedin_client_id>
@@ -652,6 +766,8 @@ LINKEDIN_OAUTH_CLIENT_SECRET=<linkedin_client_secret>
 LINKEDIN_SIGN_IN_OAUTH_SCOPES=openid profile email
 LINKEDIN_OAUTH_SCOPES=openid profile email w_member_social
 ```
+
+`GOOGLE_OAUTH_SCOPES` can include extra scopes, but the application always adds the required Google sign-in, Sheets, and Drive metadata scopes before starting OAuth.
 
 Use Auth.js callback URLs on the web app:
 
@@ -669,11 +785,21 @@ http://localhost:4000/connections/google/oauth/callback
 http://localhost:4000/connections/linkedin/oauth/callback
 ```
 
-OpenAI planner and embeddings:
+OpenAI planner:
 
 ```text
 OPENAI_API_KEY=<openai_api_key>
-OPENAI_PLANNER_MODEL=<planner_model>
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_PLANNER_MODEL=gpt-4.1-mini
+OPENAI_PLANNER_TIMEOUT_SECONDS=20
+OPENAI_PLANNER_TEMPERATURE=0
+OPENAI_PLANNER_MAX_RETRIES=2
+PLANNER_LOG_LEVEL=INFO
+```
+
+Embeddings for Phase 15 memory:
+
+```text
 OPENAI_EMBEDDING_MODEL=<embedding_model>
 ```
 
@@ -684,7 +810,7 @@ PGVECTOR_ENABLED=true
 MEMORY_EXTRACTION_ENABLED=true
 ```
 
-These are roadmap-level categories. Keep concrete values in `.env.local` files and do not commit secrets.
+Keep concrete values in `.env.local` files and do not commit secrets.
 
 ## Useful Debug Views
 

@@ -11,6 +11,7 @@ Before starting any implementation task, read:
 - `docs/repo-map.md`
 - `docs/implementation-plan.md`
 - `docs/architecture.md`
+- `docs/langgraph-planner.md`
 - `docs/api-contracts.md`
 - `docs/saga-and-idempotency.md`
 - `docs/decisions.md`
@@ -43,10 +44,12 @@ I just finished the core authentication module for CORTEX AI on GitHub. Summariz
 - Redis and BullMQ are execution queues, not the system of record.
 - Every external side effect must have a stable idempotency key.
 - Platform integrations must live behind clear boundaries, preferably MCP-style services.
-- Production platform access must use user-owned connected accounts; process-level tokens are local development only.
+- Production platform access must use user-owned connected accounts; process-level tokens are allowed only for isolated adapter smoke tests or test harnesses.
 - Workers must be retry-safe, restart-safe, and resumable.
 - Failures should produce recoverable states, not silent partial data loss.
 - Through Phase 9, mock integrations were used to prove Saga reliability. From Phase 10 onward, do not add product runtime mocks; use real implementations and keep fakes only in tests.
+- From Phase 12.7 onward, all runtime implementation must be production-parity. Local development may change only environment/configuration values such as URLs, credentials, feature flags, test accounts, and local infrastructure endpoints.
+- Do not add local-only product implementations, shortcuts, fake adapters, or mock UX paths that must later be replaced for production. If a capability is not ready for the production path, document it as planned instead of shipping a local runtime version.
 - General LLM-generated plans must be fully approved by the user before any external side effect executes.
 - Chat is not only an execution surface. It must also answer user questions about connected platforms, previous runs, artifacts, metrics, and stored user knowledge.
 - Read-only knowledge refreshes may query connected platforms for answer intents when authenticated, audited, and source-labeled. Writes, publishes, updates, and other side effects still require approval.
@@ -93,6 +96,7 @@ infra/
 docs/
   repo-map.md
   architecture.md
+  langgraph-planner.md
   implementation-plan.md
   api-contracts.md
   saga-and-idempotency.md
@@ -126,6 +130,7 @@ Current Phase 10+ order:
 ## Implementation Rules
 
 - Do not add new product runtime mocks after Phase 9. Use real adapters for product behavior and test doubles only in automated tests.
+- Keep local and production runtime code paths the same after Phase 12.7; differences belong in env/config/secrets and test fixtures, not alternate implementations.
 - Classify each chat message as answer-only, execution-plan, clarification, or unsupported before creating a Saga run.
 - Answer-only chat should retrieve from the user's knowledge graph, prior runs, artifacts, memories, and read-only connected-platform snapshots instead of creating execution side effects.
 - Validate planner output with shared schemas before storing steps or enqueueing jobs.

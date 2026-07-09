@@ -25,11 +25,19 @@ After summary generation, LinkedIn and Google can run independently.
 
 ## State Transitions
 
-Phase 13+ should add plan-review state before queueing side-effecting external work. This is planned approval state, not yet part of the current Saga status enum:
+Phase 13 adds plan-review state before queueing side-effecting external work. LangGraph may interrupt the planner graph to request approval, but the approval decision is persisted in Postgres before any queueing occurs. Approval state is stored on `generated_plans` and mirrored into `saga_runs.context.planReview` rather than added to the current Saga status enum:
 
 ```text
 PLAN_GENERATED -> WAITING_FOR_APPROVAL -> APPROVED -> QUEUED/RUNNING
 ```
+
+Implemented Phase 13 behavior:
+
+- `POST /chat/messages` creates a generated plan and a linked `READY` Saga run with `context.planReview.required=true`.
+- `POST /plans/:planId/approve` persists the approving user, timestamp, exact plan version, and approval metadata before enqueueing `saga.control`.
+- `POST /plans/:planId/reject` and `POST /plans/:planId/cancel` persist the decision and move the linked non-executing run to `CANCELLED`.
+- `POST /runs/:runId/queue` refuses to queue an unapproved chat-generated plan.
+- `McpWorkflowExecutor.ensureRunIsRunning` refuses to execute runs that still require plan approval, protecting against stale Redis jobs or manual queue insertion.
 
 Typical successful step:
 
@@ -58,6 +66,8 @@ RUNNING -> FAILED
 ## Idempotency Rules
 
 Every side-effecting step must have a stable idempotency key.
+
+LangGraph nodes must not create external side effects directly. If a graph node proposes a side-effecting action, it emits a validated plan or an approval/supervision recommendation. The API and worker path derives and persists the idempotency key before the worker calls an MCP service.
 
 Recommended format:
 
@@ -124,6 +134,7 @@ repo_url
 github_summary
 linkedin_status
 created_by
+request_metadata
 updated_at
 ```
 
@@ -175,3 +186,22 @@ Dead-lettered steps should preserve:
 - Attempt count.
 - Retry history.
 - Recommended recovery action.
+
+## LangGraph Checkpoints vs Saga State
+
+LangGraph checkpoints are useful for planner/control continuity:
+
+- Multi-turn clarification state.
+- Full-plan approval interrupt state.
+- Execution supervision state.
+- Conversation-local planner decisions.
+
+They do not replace Saga state:
+
+- `saga_runs` and `saga_steps` remain the durable execution record.
+- `generated_plans` and approval records remain the durable plan-review record.
+- `idempotency_keys` remain the replay-safety record.
+- `platform_artifacts` remain the durable external-result record.
+- `outbox_events` and `audit_logs` remain the operational history.
+
+If LangGraph checkpoints and Saga tables disagree, Saga tables win for execution and artifact state.

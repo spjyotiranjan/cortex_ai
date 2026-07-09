@@ -61,29 +61,50 @@ Product identity rules:
 - Provider sign-in can also create or refresh that provider's platform connection when the granted OAuth scopes include platform access.
 - Email-password sign-in creates a user session without platform credentials until the user connects platforms separately.
 
-Planned user-scoped endpoints:
+Implemented user-scoped endpoints:
 
 ```http
 GET /me
 GET /me/connections
+GET /me/dashboard
 GET /me/runs
+GET /me/artifacts
+GET /me/resources
+GET /me/resources/:platform
+```
+
+Planned user-scoped endpoints:
+
+```http
 GET /me/memories
 PATCH /me/memories/:memoryId
 DELETE /me/memories/:memoryId
 ```
 
-Planned chat and planning endpoints:
+Implemented chat endpoints:
 
 ```http
-POST /chat/messages
+GET /chat/conversations
 GET /chat/conversations/:conversationId
+POST /chat/messages
+```
+
+Implemented Phase 13 plan review endpoints:
+
+```http
+GET /plans/:planId
+POST /plans/:planId/approve
+POST /plans/:planId/reject
+POST /plans/:planId/cancel
+```
+
+Planned Phase 15+ planning and knowledge endpoints:
+
+```http
 GET /knowledge/search
 GET /knowledge/entities
 GET /knowledge/entities/:entityId
 POST /knowledge/refresh
-GET /plans/:planId
-POST /plans/:planId/approve
-POST /plans/:planId/reject
 POST /plans/:planId/replan
 ```
 
@@ -92,24 +113,28 @@ Contract rules:
 - User identity comes from the Auth.js session, not from request body `userId`.
 - API ownership checks use the session user's durable user ID derived from unique normalized primary email or an already-linked provider account.
 - The web app calls the API through `/api/cortex/*`; the proxy validates Auth.js session state and forwards signed session-user headers to `apps/api`.
+- From Phase 12.7 onward, API behavior must be production-parity across local, staging, and production. Environment values may change URLs, credentials, model names, OAuth apps, and test-only flags, but must not swap in alternate local product implementations.
 - Product Google, GitHub, and LinkedIn sign-in/connection uses Auth.js callbacks on `apps/web` at `/api/auth/callback/<provider>`.
 - `apps/api` accepts legacy explicit `userId` only for transitional direct API smoke tests where no signed session header is present.
-- `POST /chat/messages` creates a conversation message and classifies it as `answer`, `plan`, `clarification`, or `unsupported`.
-- Answer intents retrieve from the user's knowledge graph, memories, prior runs, artifacts, and read-only connected-platform snapshots, then return sourced answers without enqueueing side-effecting jobs.
+- `POST /chat/messages` creates a conversation message and classifies it as `answer`, `execution_plan`, `clarification`, or `unsupported`.
+- Phase 12 answer intents retrieve from persisted prior runs and platform artifacts, then return sourced answers without enqueueing side-effecting jobs. User memories, knowledge graph records, and read-only platform snapshots are added in later phases.
+- The API builds planner resource context from connected account metadata, stored platform resource catalogs, user defaults, prior Saga runs, and platform artifacts so users do not manually type raw repo owners, repo names, LinkedIn author URNs, or Google spreadsheet IDs in normal product flows.
 - Plan intents ask the planner for a structured plan when the message requests action.
-- Generated plans are persisted as versioned plan records.
-- No side-effecting external platform step is enqueued until `POST /plans/:planId/approve` approves the exact plan version.
+- Generated plans are persisted and linked to a Saga run in `READY` state with `context.planReview.required=true`.
+- No side-effecting external platform step is enqueued from `POST /chat/messages`.
+- Phase 13 plan approval is required before chat-generated runs can be queued. Approval references the exact persisted generated plan version.
 - Read-only knowledge refreshes are authenticated, audited, source-labeled, and do not create Saga execution runs unless the user asks for an action workflow.
 - Memory APIs expose automatically extracted memories so users can inspect, edit, disable, or delete them.
 - Knowledge APIs expose user-scoped graph entities, relations, source records, platform snapshots, and semantic search results.
 - Current-platform tool coverage is limited to GitHub, LinkedIn, and Google Sheets until later expansion phases.
 
-Planned `POST /chat/messages` response shape:
+Implemented `POST /chat/messages` response shape:
 
 ```json
 {
   "conversationId": "conv_123",
   "messageId": "msg_456",
+  "assistantMessageId": "msg_789",
   "intent": "answer",
   "answer": {
     "text": "Your latest LinkedIn update stored in CORTEX has 1,240 impressions from the last synced snapshot.",
@@ -122,9 +147,220 @@ Planned `POST /chat/messages` response shape:
       }
     ]
   },
-  "planId": null
+  "planId": null,
+  "runId": null,
+  "status": "answered",
+  "clarificationQuestion": null,
+  "unsupportedReason": null
 }
 ```
+
+Execution-plan responses use:
+
+```json
+{
+  "conversationId": "conv_123",
+  "messageId": "msg_456",
+  "assistantMessageId": "msg_789",
+  "intent": "execution_plan",
+  "answer": null,
+  "planId": "plan_123",
+  "runId": "run_123",
+  "status": "plan_generated",
+  "clarificationQuestion": null,
+  "unsupportedReason": null
+}
+```
+
+### Plan Review
+
+```http
+GET /plans/:planId
+```
+
+Returns the user-owned generated plan, linked Saga run, and API-computed review summary.
+
+```json
+{
+  "plan": {
+    "id": "plan_123",
+    "conversationId": "conv_123",
+    "messageId": "msg_456",
+    "runId": "run_123",
+    "userId": "user_123",
+    "version": 1,
+    "status": "generated",
+    "summary": "Summarize GitHub progress and publish it.",
+    "model": "gpt-4.1-mini",
+    "approvedAt": null,
+    "approvedBy": null,
+    "rejectedAt": null,
+    "rejectedBy": null,
+    "rejectionReason": null,
+    "cancelledAt": null,
+    "cancelledBy": null,
+    "cancellationReason": null,
+    "approvalMetadata": {},
+    "plan": {
+      "version": "1.0",
+      "summary": "Summarize GitHub progress and publish it.",
+      "steps": []
+    }
+  },
+  "run": {},
+  "review": {
+    "summary": "Summarize GitHub progress and publish it.",
+    "version": 1,
+    "status": "generated",
+    "requiredConnections": ["github", "linkedin"],
+    "sideEffectingSteps": [
+      {
+        "id": "publish_linkedin_post",
+        "platform": "linkedin",
+        "action": "publish_post",
+        "risk": "Publishes a professional post to the connected LinkedIn account."
+      }
+    ],
+    "estimatedOutputs": [
+      "GitHub repository context and recent commit artifact.",
+      "Generated milestone summary from approved read context.",
+      "LinkedIn draft and, after approval, published post artifact."
+    ]
+  },
+  "queued": null
+}
+```
+
+```http
+POST /plans/:planId/approve
+```
+
+Approval rules:
+
+- Requires an Auth.js session-proxied user.
+- The plan must belong to the user.
+- The plan must still be in `generated` status.
+- The linked run must still be in `READY` status.
+- The API persists approval metadata before enqueueing `saga.control`.
+- LinkedIn publish steps are patched with `approved: true`, `approvedPlanId`, and `approvalSource: "full_plan_review"` before execution starts.
+
+Response shape is the same as `GET /plans/:planId`, with `plan.status: "approved"` and a non-null `queued` object.
+
+```http
+POST /plans/:planId/reject
+POST /plans/:planId/cancel
+```
+
+Request body may include:
+
+```json
+{
+  "reason": "I want to adjust the post before running this."
+}
+```
+
+Rejection and cancellation persist the decision and move the linked non-executing run to `CANCELLED`. They do not enqueue workers.
+
+Implemented resource-context endpoints:
+
+```http
+GET /me/resources
+GET /me/resources/:platform
+```
+
+`GET /me/resources` requires the Auth.js session proxy header and returns the current user's planner resource context. The API builds it from durable `user_connections.metadata`, active read-only GitHub repository sync, prior `saga_runs.context`, and `platform_artifacts`. The API may decrypt the current user's GitHub token server-side only to call the GitHub MCP read-only repository catalog endpoint; it does not expose secrets to the planner or UI.
+
+Use `GET /me/resources?refresh=true` to force a GitHub repository refresh through `mcp/github`. The web workspace uses this on authenticated load and after GitHub connects so the repository dropdown is populated from the connected user's real GitHub account. Without `refresh=true`, the API refreshes stale or missing GitHub repository metadata using `GITHUB_RESOURCE_SYNC_TTL_MS`.
+
+GitHub catalog sync accepts real MCP catalog responses only. If `mcp/github` is explicitly running in mock mode and returns `source: "mock"`, the API records a `GITHUB_RESOURCE_SYNC_NOT_REAL` sync error in connection metadata and does not treat the empty mock catalog as product data.
+
+Example:
+
+```json
+{
+  "userId": "user_123",
+  "generatedAt": "2026-07-07T00:00:00.000Z",
+  "resources": {
+    "github": {
+      "connections": [],
+      "repositories": [
+        {
+          "id": "github_repo:octocat/cortex-ai:main",
+          "fullName": "octocat/cortex-ai",
+          "owner": "octocat",
+          "name": "cortex-ai",
+          "branch": "main",
+          "defaultBranch": "main",
+          "title": "octocat/cortex-ai",
+          "url": "https://github.com/octocat/cortex-ai",
+          "isDefault": true,
+          "source": "connection_metadata"
+        }
+      ]
+    },
+    "google": {
+      "connections": [],
+      "spreadsheets": [
+        {
+          "id": "google_sheet:sheet_123",
+          "spreadsheetId": "sheet_123",
+          "title": "Milestone tracker",
+          "worksheetName": "Milestones",
+          "source": "prior_run"
+        }
+      ]
+    },
+    "linkedin": {
+      "connections": [],
+      "identities": [
+        {
+          "id": "linkedin_identity:urn:li:person:abc123",
+          "title": "Ada Lovelace",
+          "authorUrn": "urn:li:person:abc123",
+          "publishCapable": true,
+          "selected": true,
+          "isDefault": true,
+          "source": "user_connection"
+        }
+      ]
+    }
+  },
+  "defaults": {
+    "github": {
+      "repository": {
+        "fullName": "octocat/cortex-ai",
+        "owner": "octocat",
+        "name": "cortex-ai",
+        "branch": "main"
+      }
+    }
+  }
+}
+```
+
+`GET /me/resources/:platform` returns the same `github`, `google`, or `linkedin` slice plus that platform default. `GET /me/resources/github?refresh=true` forces GitHub repository sync before returning the slice.
+
+Implemented Phase 14 dashboard endpoints:
+
+```http
+GET /me/dashboard
+GET /me/runs
+GET /me/artifacts
+GET /chat/conversations
+GET /chat/conversations/:conversationId
+```
+
+`GET /me/dashboard` requires the Auth.js session proxy header and returns a server-built workspace aggregate for the current user. The response includes:
+
+- `summary`: counts for connected platforms, active runs, pending approvals, artifacts, and runs needing attention.
+- `connections`: user platform connections without secrets.
+- `resources`: the same planner resource context returned by `GET /me/resources`.
+- `runs`: recent Saga run summaries with step counts and waiting/retry/failure counts.
+- `artifacts`: recent platform artifacts joined to their owning run.
+- `approvalQueue`: generated plans still in `generated` status.
+- `conversations`: recent chat conversations.
+
+Use `GET /me/dashboard?refresh=true` to force GitHub repository refresh before the aggregate is built. `GET /me/runs` and `GET /me/artifacts` expose the same user-scoped read models separately. Chat conversation endpoints return only conversations owned by the authenticated user and are used to restore the chat timeline.
 
 ### Create Command
 
@@ -163,7 +399,9 @@ Response:
 
 Phase 5-9 note: the current API uses the deterministic flagship fallback plan, stores it synchronously, and enqueues the run into BullMQ through `saga.control`. Workers own the MCP calls in the queued path.
 
-Phase 12+ direction: this endpoint should be replaced or wrapped by chat/planning APIs that call the OpenAI-backed planner and require full-plan approval before side-effecting execution.
+Phase 12.7 status: this endpoint remains available as a direct smoke-test execution path for the existing workflow. The product web path uses `POST /chat/messages`, which calls the OpenAI-backed planner with API-built resource context and creates plans without enqueueing worker jobs.
+
+Product chat resolves GitHub repositories, Google spreadsheets, and LinkedIn publish identity from connected-account context and stored resource catalogs. The direct `POST /commands` example above is a transitional smoke-test shape and does not drive the Phase 12.7+ web UX.
 
 ### Get Run
 
@@ -355,15 +593,102 @@ Historical Phase 6 behavior supported LinkedIn mock failures only. When explicit
 
 ## Planner Contract
 
-The planner returns an execution plan. The API must validate this response before storing or enqueueing anything.
+The planner returns structured chat routing responses and execution plans. The API must validate planner responses before storing generated plans or creating Saga state.
 
 Phase 12+ planner behavior:
 
-- The planner uses an OpenAI-backed provider adapter first.
+- The Phase 12.6 planner rebuild must use a LangGraph graph behind its HTTP endpoints.
+- The planner must use LangChain `ChatOpenAI` as the first OpenAI-backed provider adapter.
+- The planner keeps user-scoped, conversation-scoped graph state by `userId + conversationId`, including pending clarification context.
+- Planner calls without `conversationId` use ephemeral graph threads and do not preserve state across calls.
 - Planner input includes the authenticated user, conversation context, connected-platform availability, retrieved memory snippets, knowledge graph context, prior run summaries, and the current-platform tool catalog.
+- Planner input should also include connected-platform resource context: candidate GitHub repositories and default branches, candidate Google spreadsheets and worksheets, LinkedIn publish-capable identity metadata, user-selected/default resources, and relevant prior-run targets.
 - Planner output must be valid structured JSON that matches shared schemas.
+- Execution-plan output must use only supported current-platform tool actions and required inputs before it can return to the API.
+- The planner may apply safe deterministic defaults for known actions before validation: LinkedIn `visibility` defaults to `PUBLIC`, LinkedIn `approved` is forced to `false`, GitHub `branch` defaults to `main`, and Google milestone fields may use request context or product defaults.
+- The planner should resolve required step inputs from API-provided resource context before asking the user. Clarification should be selection-oriented when multiple resources are possible and should ask the user to connect or sync a platform when no usable resource exists.
+- Final execution plans still include concrete worker inputs such as `repoOwner`, `repoName`, `branch`, `spreadsheetId`, and `worksheetName` when needed, but those values are system-resolved rather than manually typed in normal product flows.
+- General safe answer-only requests may return source-less answers. User/platform/history answers should include sources when the API provides knowledge context.
 - The planner may return an unsupported-request response instead of a plan.
-- The API stores a generated plan for user approval before execution.
+- Missing OpenAI configuration, provider failures, malformed provider JSON, unsupported provider-generated tool actions, or under-specified provider-generated tool actions fail closed with explicit planner errors by default.
+- Deterministic fallback must not be part of product runtime or planner contract tests. Tests should use fake LangChain model responses.
+- The API should surface planner 5xx/provider failures as service-unavailable responses, not as user bad-request validation errors.
+- The API stores a generated plan for user approval before execution and does not enqueue worker jobs from chat in Phase 12.
+- LangGraph checkpoints are planner/control state only. They are not the source of truth for Saga execution, approval records, artifacts, or idempotency.
+
+Required planner compatibility endpoints:
+
+```http
+GET /tools/catalog
+POST /chat/route
+POST /plan
+POST /answer
+```
+
+Planner graph behavior:
+
+- `POST /chat/route` invokes the LangGraph planner graph.
+- The graph thread ID is derived from `userId + conversationId` when provided.
+- If a workflow request needs clarification, the graph can store the pending action request.
+- A follow-up message in the same conversation can choose or confirm a platform resource and produce an execution plan.
+- Planner audit metadata includes `langGraph`, `langGraphThreadId`, `langGraphCheckpoint`, and `langGraphRoute`.
+
+Canonical execution-plan step IDs and action names:
+
+```text
+fetch_github_context      github    get_recent_commits
+generate_summary          system    generate_milestone_summary
+publish_linkedin_post     linkedin  publish_post
+upsert_google_sheet_row   google    upsert_milestone
+```
+
+The planner may return supported ordered subsets of those steps for related variants:
+
+```text
+fetch_github_context
+fetch_github_context -> generate_summary
+fetch_github_context -> generate_summary -> publish_linkedin_post
+fetch_github_context -> generate_summary -> upsert_google_sheet_row
+fetch_github_context -> generate_summary -> publish_linkedin_post -> upsert_google_sheet_row
+```
+
+The API must not assume every generated plan contains all four flagship steps. It should validate dependencies and side-effect approval state against the returned plan version.
+
+Planned graph/approval endpoints:
+
+```http
+GET /planner/threads/:threadId
+POST /plans/:planId/approve
+POST /plans/:planId/reject
+POST /plans/:planId/replan
+```
+
+Phase 13 may keep approval endpoints in `apps/api` only, with `apps/api` resuming or updating planner graph state after it persists the approval decision. The planner must not be the component that directly enqueues worker jobs.
+
+Planner chat response shape:
+
+```json
+{
+  "intent": "execution_plan",
+  "confidence": 0.86,
+  "answer": null,
+  "plan": {
+    "version": "1.0",
+    "summary": "Launch and sync a completed CORTEX AI milestone.",
+    "steps": []
+  },
+  "clarificationQuestion": null,
+  "unsupportedReason": null,
+  "audit": {
+    "provider": "openai",
+    "model": "gpt-4.1-mini",
+    "status": "ok",
+    "promptHash": "abc123",
+    "rejectionReason": null,
+    "metadata": {}
+  }
+}
+```
 
 ```json
 {
@@ -406,6 +731,43 @@ Phase 12+ planner behavior:
 ```
 
 ## GitHub MCP Contract
+
+### List Repositories
+
+```http
+GET http://localhost:5101/tools/list-repositories
+Authorization: Bearer <user_github_access_token>
+```
+
+Returns a read-only catalog of repositories available to the connected GitHub account. The MCP service paginates GitHub `/user/repos` and returns visible repositories up to `GITHUB_REPOSITORY_LIST_LIMIT`, which defaults to 100 and is capped at 500. The API uses this to update `user_connections.metadata.repositories` before building planner resource context.
+
+```json
+{
+  "repositories": [
+    {
+      "id": "123456",
+      "fullName": "octocat/cortex-ai",
+      "owner": "octocat",
+      "name": "cortex-ai",
+      "defaultBranch": "main",
+      "private": false,
+      "visibility": "public",
+      "url": "https://github.com/octocat/cortex-ai",
+      "description": "Connected repository",
+      "pushedAt": "2026-07-07T00:00:00.000Z"
+    }
+  ],
+  "source": "github",
+  "refreshedAt": "2026-07-07T00:00:00.000Z",
+  "rateLimit": {
+    "limit": 5000,
+    "remaining": 4999,
+    "used": 1,
+    "resetAt": "2026-07-07T01:00:00.000Z",
+    "resource": "core"
+  }
+}
+```
 
 ### Get Recent Commits
 
@@ -471,7 +833,7 @@ Response:
 
 Phase 11 note: real mode is the default for product runtime. Explicit mock mode returns the same shape with `source: "mock"` only when `GITHUB_INTEGRATION_MODE=mock`; the worker and API continue using the same Saga step and MCP endpoint.
 
-The `GITHUB_TOKEN` environment path is for local developer smoke tests only. Product GitHub calls should use a user-owned connection resolved from the authenticated Saga user.
+The `GITHUB_TOKEN` environment path is for isolated adapter smoke tests only. Product GitHub calls should use a user-owned connection resolved from the authenticated Saga user, including normal product-path local runs.
 
 ## User Connection API
 
@@ -742,15 +1104,31 @@ Request:
 {
   "workflowId": "run_123",
   "spreadsheetId": "1abc...",
+  "spreadsheetTitle": "CORTEX Milestones",
   "worksheetName": "Milestones",
   "projectName": "CORTEX AI",
   "milestone": "Core authentication module complete",
   "repoUrl": "https://github.com/example/cortex-ai",
   "githubSummary": "Authentication work completed.",
   "linkedinStatus": "published",
-  "createdBy": "user_demo"
+  "createdBy": "user_demo",
+  "planValues": {
+    "Requested sheet note": "Write this visible cell",
+    "Commit count": 4
+  },
+  "requestMetadata": {
+    "command": "Log the authentication milestone",
+    "planStepInput": {
+      "spreadsheetId": "1abc...",
+      "worksheetName": "Milestones"
+    }
+  }
 }
 ```
+
+`spreadsheetId` is preferred when known. If only `spreadsheetTitle` is supplied, the Google MCP searches Drive for an exact spreadsheet-name match and reuses it before creating a new spreadsheet. If multiple exact matches exist, the request fails as ambiguous so the user can select a specific spreadsheet. That lookup requires the connected Google account to include `https://www.googleapis.com/auth/drive.metadata.readonly`.
+
+`planValues` contains the visible row values requested by the approved plan. The adapter preserves the first ten milestone/audit columns for idempotency and appends missing `planValues` columns to the right of `updated_at`, using normalized header names such as `requested_sheet_note` and `commit_count`. `requestMetadata` is for audit/debug context and should not be the only place where plan-requested sheet content is stored.
 
 Response:
 
@@ -759,7 +1137,7 @@ Response:
   "workflowId": "run_123",
   "action": "updated",
   "rowNumber": 2,
-  "range": "'Milestones'!A2:I2",
+  "range": "'Milestones'!A2:J2",
   "spreadsheetId": "1abc...",
   "url": "https://docs.google.com/spreadsheets/d/1abc.../edit",
   "source": "google",
@@ -772,6 +1150,17 @@ Response:
     "githubSummary": "Authentication work completed.",
     "linkedinStatus": "published",
     "createdBy": "user_demo",
+    "planValues": {
+      "Requested sheet note": "Write this visible cell",
+      "Commit count": 4
+    },
+    "requestMetadata": {
+      "command": "Log the authentication milestone",
+      "planStepInput": {
+        "spreadsheetId": "1abc...",
+        "worksheetName": "Milestones"
+      }
+    },
     "updatedAt": "2026-07-05T00:00:00.000Z"
   }
 }

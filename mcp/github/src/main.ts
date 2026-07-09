@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import {
   DEFAULT_PORTS,
+  GitHubListRepositoriesResponseSchema,
   GitHubRecentCommitsRequestSchema,
   SERVICE_NAMES,
   createHealthResponse
@@ -11,6 +12,20 @@ const server = Fastify({ logger: true });
 const githubService = new GitHubRecentCommitsService();
 
 server.get("/health", async () => createHealthResponse(SERVICE_NAMES.githubMcp));
+
+server.get("/tools/list-repositories", async (request, reply) => {
+  try {
+    return GitHubListRepositoriesResponseSchema.parse(
+      await githubService.listRepositories(githubCredentialFromHeaders(request.headers))
+    );
+  } catch (error) {
+    if (error instanceof GitHubToolError) {
+      return reply.status(error.statusCode).send(error.errorContract);
+    }
+
+    throw error;
+  }
+});
 
 server.post("/tools/get-recent-commits", async (request, reply) => {
   const parsed = GitHubRecentCommitsRequestSchema.safeParse(request.body);
