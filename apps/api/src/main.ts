@@ -13,6 +13,7 @@ import {
   Module,
   NotFoundException,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -29,12 +30,15 @@ import {
   ChatMessageResponseSchema,
   DEFAULT_PORTS,
   FailureSimulationRequestSchema,
+  GitHubRecentCommitsResponseSchema,
   PlannerChatResponseSchema,
   SERVICE_NAMES,
   UserCommandSchema,
   createHealthResponse,
   type ChatMessageResponse,
+  type GitHubRecentCommitsResponse,
   type JsonValue,
+  type KnowledgeContextItem,
   type PlannerChatRequest,
   type PlannerChatResponse,
   type ToolCatalogItem
@@ -46,6 +50,7 @@ import {
   GitHubResourceSyncService,
   GoogleOAuthClient,
   GoogleOAuthError,
+  KnowledgeRepository,
   LinkedInOAuthClient,
   LinkedInOAuthError,
   McpExecutionStateError,
@@ -53,6 +58,7 @@ import {
   ResourceContextRepository,
   SagaRepository,
   createDatabase,
+  createEmbeddingProviderFromEnv,
   createExecutionQueues,
   enqueueSagaRun,
   enqueueStepRetry,
@@ -61,8 +67,12 @@ import {
   type Database,
   type ExecutionQueues,
   type GeneratedPlanRecord,
+  type KnowledgeEntityRecord,
+  type KnowledgeStatus,
+  type MemoryCategory,
   type SagaRunRecord,
   type SagaRunSummaryRecord,
+  type UserMemoryRecord,
   type UserArtifactRecord,
   type UserConnectionRecord,
   type UserResourceContext
@@ -77,6 +87,14 @@ const GOOGLE_OAUTH_CLIENT = "GOOGLE_OAUTH_CLIENT";
 const LINKEDIN_OAUTH_CLIENT = "LINKEDIN_OAUTH_CLIENT";
 type ChatJsonRecord = Record<string, JsonValue>;
 const plannerClientLogger = new Logger("PlannerClient");
+
+interface ReadOnlyGitHubRepository {
+  owner: string;
+  name: string;
+  fullName: string;
+  branch: string;
+  title: string;
+}
 
 @Controller()
 class HealthController {
@@ -94,7 +112,8 @@ class MeController {
     @Inject(ResourceContextRepository) private readonly resourceContextRepository: ResourceContextRepository,
     @Inject(GitHubResourceSyncService) private readonly githubResourceSyncService: GitHubResourceSyncService,
     @Inject(SagaRepository) private readonly sagaRepository: SagaRepository,
-    @Inject(ChatRepository) private readonly chatRepository: ChatRepository
+    @Inject(ChatRepository) private readonly chatRepository: ChatRepository,
+    @Inject(KnowledgeRepository) private readonly knowledgeRepository: KnowledgeRepository
   ) {}
 
   @Get()
@@ -129,25 +148,105 @@ class MeController {
       force: refresh === "true" || refresh === "1"
     });
 
-    const [connections, resources, runs, artifacts, approvalQueue, conversations] = await Promise.all([
+    await this.knowledgeRepository.refreshUserKnowledge(user.id, { limit: 20 });
+
+    const [connections, resources, runs, artifacts, approvalQueue, conversations, memories, entities] = await Promise.all([
       this.connectionRepository.listUserConnections(user.id),
       this.resourceContextRepository.buildUserResourceContext(user.id),
       this.sagaRepository.listUserRuns(user.id, { limit: listLimit }),
       this.sagaRepository.listUserArtifacts(user.id, { limit: listLimit }),
       this.chatRepository.listGeneratedPlansForUser(user.id, { status: "generated", limit: 20 }),
-      this.chatRepository.listConversationsForUser(user.id, { limit: 20 })
+      this.chatRepository.listConversationsForUser(user.id, { limit: 20 }),
+      this.knowledgeRepository.listMemoriesForUser(user.id, { status: "active", limit: 12 }),
+      this.knowledgeRepository.listEntitiesForUser(user.id, { status: "active", limit: 12 })
     ]);
 
     return {
       userId: user.id,
       generatedAt: new Date().toISOString(),
-      summary: buildDashboardSummary(connections, runs, artifacts, approvalQueue),
+      summary: buildDashboardSummary(connections, runs, artifacts, approvalQueue, memories, entities),
       connections,
       resources,
       runs,
       artifacts,
       approvalQueue,
-      conversations
+      conversations,
+      knowledge: {
+        memories,
+        entities
+      }
+    };
+  }
+
+  @Get("memories")
+  async listMyMemories(
+    @Req() request: FastifyRequest,
+    @Query("status") status?: string,
+    @Query("limit") limit?: string
+  ) {
+    const user = requireAuthenticatedUser(request);
+    return {
+      userId: user.id,
+      memories: await this.knowledgeRepository.listMemoriesForUser(user.id, {
+        status: parseKnowledgeStatus(status, true),
+        limit: parseLimit(limit, 50, 200)
+      })
+    };
+  }
+
+  @Post("memories/merge")
+  async mergeMyMemories(@Req() request: FastifyRequest, @Body() body: unknown) {
+    const user = requireAuthenticatedUser(request);
+    const parsed = parseMemoryMergeBody(body);
+    return {
+      userId: user.id,
+      memory: await this.knowledgeRepository.mergeMemoriesForUser(user.id, parsed.memoryIds, parsed.content)
+    };
+  }
+
+  @Patch("memories/:memoryId")
+  async updateMyMemory(
+    @Req() request: FastifyRequest,
+    @Param("memoryId") memoryId: string,
+    @Body() body: unknown
+  ) {
+    const user = requireAuthenticatedUser(request);
+    const updated = await this.knowledgeRepository.updateMemoryForUser(user.id, memoryId, parseMemoryPatchBody(body));
+    if (!updated) {
+      throw new NotFoundException(`Memory not found: ${memoryId}`);
+    }
+
+    return {
+      userId: user.id,
+      memory: updated
+    };
+  }
+
+  @Post("memories/:memoryId/reindex")
+  async reindexMyMemory(@Req() request: FastifyRequest, @Param("memoryId") memoryId: string) {
+    const user = requireAuthenticatedUser(request);
+    const memory = await this.knowledgeRepository.reindexMemoryForUser(user.id, memoryId);
+    if (!memory) {
+      throw new NotFoundException(`Memory not found: ${memoryId}`);
+    }
+
+    return {
+      userId: user.id,
+      memory
+    };
+  }
+
+  @Delete("memories/:memoryId")
+  async deleteMyMemory(@Req() request: FastifyRequest, @Param("memoryId") memoryId: string) {
+    const user = requireAuthenticatedUser(request);
+    const memory = await this.knowledgeRepository.deleteMemoryForUser(user.id, memoryId);
+    if (!memory) {
+      throw new NotFoundException(`Memory not found: ${memoryId}`);
+    }
+
+    return {
+      userId: user.id,
+      memory
     };
   }
 
@@ -414,8 +513,10 @@ class ChatController {
   constructor(
     @Inject(ChatRepository) private readonly chatRepository: ChatRepository,
     @Inject(SagaRepository) private readonly sagaRepository: SagaRepository,
+    @Inject(ConnectionRepository) private readonly connectionRepository: ConnectionRepository,
     @Inject(ResourceContextRepository) private readonly resourceContextRepository: ResourceContextRepository,
-    @Inject(GitHubResourceSyncService) private readonly githubResourceSyncService: GitHubResourceSyncService
+    @Inject(GitHubResourceSyncService) private readonly githubResourceSyncService: GitHubResourceSyncService,
+    @Inject(KnowledgeRepository) private readonly knowledgeRepository: KnowledgeRepository
   ) {}
 
   @Get("conversations")
@@ -466,12 +567,36 @@ class ChatController {
       content: parsed.data.message,
       payload: toJsonRecord({ context: parsed.data.context })
     });
+    await this.knowledgeRepository.indexChatMessage({
+      id: userMessage.id,
+      conversationId: conversation.id,
+      userId: user.id,
+      role: "user",
+      content: parsed.data.message,
+      payload: toJsonRecord({ context: parsed.data.context }),
+      createdAt: userMessage.createdAt
+    });
 
     await this.githubResourceSyncService.refreshUserRepositories(user.id);
     const resourceContext = await this.resourceContextRepository.buildUserResourceContext(user.id);
+    await this.knowledgeRepository.refreshUserKnowledge(user.id, { limit: 20 });
     const plannerContext = mergePlannerContext(resourceContext, parsed.data.context);
+    const readOnlyKnowledge = await buildReadOnlyPlatformKnowledge({
+      userId: user.id,
+      message: parsed.data.message,
+      requestContext: parsed.data.context,
+      resourceContext,
+      connectionRepository: this.connectionRepository
+    });
     const knowledge = [
-      ...(await this.chatRepository.buildKnowledgeContext(user.id)),
+      ...readOnlyKnowledge,
+      ...(await this.knowledgeRepository.buildKnowledgeContext(user.id, {
+        query: parsed.data.message,
+        limit: Number(process.env.KNOWLEDGE_CONTEXT_LIMIT ?? 16)
+      })),
+      ...(await this.knowledgeRepository.retrieveGraphContextForChat(user.id, parsed.data.message, {
+        limit: Number(process.env.KNOWLEDGE_GRAPH_CONTEXT_LIMIT ?? 24)
+      })),
       ...resourceContextToKnowledge(resourceContext)
     ];
     const plannerResponse = await requestPlannerChat({
@@ -496,10 +621,13 @@ class ChatController {
     let status = "answered";
     let planId: string | null = null;
     let runId: string | null = null;
+    let responseIntent: ChatMessageResponse["intent"] = plannerResponse.intent;
+    let answerPayload: NonNullable<ChatMessageResponse["answer"]> | null = null;
 
     if (plannerResponse.intent === "answer") {
       assistantContent = plannerResponse.answer?.text ?? "";
       assistantPayload = toJsonRecord({ answer: plannerResponse.answer });
+      answerPayload = plannerResponse.answer;
     }
 
     if (plannerResponse.intent === "clarification") {
@@ -519,6 +647,22 @@ class ChatController {
         throw new BadRequestException("Planner did not return an execution plan.");
       }
 
+      if (isReadOnlyExecutionPlan(plannerResponse.plan)) {
+        const planKnowledge =
+          readOnlyKnowledge.length > 0
+            ? readOnlyKnowledge
+            : await buildReadOnlyKnowledgeFromPlan(user.id, plannerResponse.plan, this.connectionRepository);
+        const answer = answerFromReadOnlyKnowledge(parsed.data.message, planKnowledge, plannerResponse);
+        responseIntent = "answer";
+        answerPayload = answer;
+        assistantContent = answer.text;
+        assistantPayload = toJsonRecord({
+          answer,
+          convertedReadOnlyPlan: plannerResponse.plan,
+          plannerIntent: plannerResponse.intent
+        });
+        status = "answered";
+      } else {
       const generatedAt = new Date().toISOString();
       const run = await this.sagaRepository.createRun({
         userId: user.id,
@@ -564,6 +708,7 @@ class ChatController {
         planVersion: generatedPlan.version,
         plan: plannerResponse.plan
       });
+      }
     }
 
     const assistantMessage = await this.chatRepository.addMessage({
@@ -574,13 +719,24 @@ class ChatController {
       intent: plannerResponse.intent,
       payload: assistantPayload
     });
+    await this.knowledgeRepository.indexChatMessage({
+      id: assistantMessage.id,
+      conversationId: conversation.id,
+      userId: user.id,
+      role: "assistant",
+      content: assistantContent,
+      intent: plannerResponse.intent,
+      payload: assistantPayload,
+      createdAt: assistantMessage.createdAt
+    });
+    await this.knowledgeRepository.indexChatConversation(user.id, conversation.id);
 
     return ChatMessageResponseSchema.parse({
       conversationId: conversation.id,
       messageId: userMessage.id,
       assistantMessageId: assistantMessage.id,
-      intent: plannerResponse.intent,
-      answer: plannerResponse.answer,
+      intent: responseIntent,
+      answer: answerPayload,
       planId,
       runId,
       status,
@@ -599,6 +755,127 @@ class ChatController {
 
       throw error;
     }
+  }
+}
+
+@Controller("knowledge")
+class KnowledgeController {
+  constructor(@Inject(KnowledgeRepository) private readonly knowledgeRepository: KnowledgeRepository) {}
+
+  @Get("search")
+  async searchKnowledge(
+    @Req() request: FastifyRequest,
+    @Query("query") query?: string,
+    @Query("limit") limit?: string
+  ) {
+    const user = requireAuthenticatedUser(request);
+    return {
+      userId: user.id,
+      query: query ?? "",
+      results: await this.knowledgeRepository.searchKnowledge(user.id, {
+        query,
+        limit: parseLimit(limit, 20, 50)
+      })
+    };
+  }
+
+  @Post("refresh")
+  async refreshKnowledge(@Req() request: FastifyRequest, @Body() body: unknown) {
+    const user = requireAuthenticatedUser(request);
+    return this.knowledgeRepository.refreshUserKnowledge(user.id, {
+      limit: parseRefreshLimitBody(body)
+    });
+  }
+
+  @Get("graph")
+  async getKnowledgeGraph(
+    @Req() request: FastifyRequest,
+    @Query("query") query?: string,
+    @Query("limit") limit?: string,
+    @Query("status") status?: string
+  ) {
+    const user = requireAuthenticatedUser(request);
+    return this.knowledgeRepository.listKnowledgeGraphForUser(user.id, {
+      query,
+      limit: parseLimit(limit, 150, 500),
+      status: parseKnowledgeStatus(status, true) ?? "active"
+    });
+  }
+
+  @Get("entities")
+  async listEntities(
+    @Req() request: FastifyRequest,
+    @Query("status") status?: string,
+    @Query("limit") limit?: string
+  ) {
+    const user = requireAuthenticatedUser(request);
+    return {
+      userId: user.id,
+      entities: await this.knowledgeRepository.listEntitiesForUser(user.id, {
+        status: parseKnowledgeStatus(status, true),
+        limit: parseLimit(limit, 50, 200)
+      })
+    };
+  }
+
+  @Get("entities/:entityId")
+  async getEntity(@Req() request: FastifyRequest, @Param("entityId") entityId: string) {
+    const user = requireAuthenticatedUser(request);
+    const entity = await this.knowledgeRepository.getEntityForUser(user.id, entityId);
+    if (!entity) {
+      throw new NotFoundException(`Knowledge entity not found: ${entityId}`);
+    }
+
+    return {
+      userId: user.id,
+      ...entity
+    };
+  }
+
+  @Patch("entities/:entityId")
+  async updateEntity(
+    @Req() request: FastifyRequest,
+    @Param("entityId") entityId: string,
+    @Body() body: unknown
+  ) {
+    const user = requireAuthenticatedUser(request);
+    const entity = await this.knowledgeRepository.updateEntityForUser(user.id, entityId, parseEntityPatchBody(body));
+    if (!entity) {
+      throw new NotFoundException(`Knowledge entity not found: ${entityId}`);
+    }
+
+    return {
+      userId: user.id,
+      entity
+    };
+  }
+
+  @Post("entities/:entityId/reindex")
+  async reindexEntity(@Req() request: FastifyRequest, @Param("entityId") entityId: string) {
+    const user = requireAuthenticatedUser(request);
+    const entity = await this.knowledgeRepository.reindexEntityForUser(user.id, entityId);
+    if (!entity) {
+      throw new NotFoundException(`Knowledge entity not found: ${entityId}`);
+    }
+
+    return {
+      userId: user.id,
+      entity
+    };
+  }
+
+  @Delete("entities/:entityId")
+  async deleteEntity(@Req() request: FastifyRequest, @Param("entityId") entityId: string) {
+    const user = requireAuthenticatedUser(request);
+    const entity = await this.knowledgeRepository.updateEntityForUser(user.id, entityId, { status: "deleted" });
+    if (!entity) {
+      throw new NotFoundException(`Knowledge entity not found: ${entityId}`);
+    }
+
+    return {
+      userId: user.id,
+      entity
+    };
   }
 }
 
@@ -1183,7 +1460,9 @@ function buildDashboardSummary(
   connections: UserConnectionRecord[],
   runs: SagaRunSummaryRecord[],
   artifacts: UserArtifactRecord[],
-  approvalQueue: GeneratedPlanRecord[]
+  approvalQueue: GeneratedPlanRecord[],
+  memories: UserMemoryRecord[],
+  entities: KnowledgeEntityRecord[]
 ) {
   const connectedPlatforms = new Set(
     connections
@@ -1205,6 +1484,8 @@ function buildDashboardSummary(
     totalRuns: runs.length,
     pendingApprovals: approvalQueue.length,
     artifacts: artifacts.length,
+    memories: memories.length,
+    knowledgeEntities: entities.length,
     needsAttention,
     latestRun: runs[0]
       ? {
@@ -1272,6 +1553,127 @@ function decisionReason(body: unknown, fallback: string) {
   }
 
   return fallback;
+}
+
+function parseMemoryPatchBody(body: unknown): {
+  content?: string;
+  summary?: string;
+  category?: MemoryCategory;
+  status?: KnowledgeStatus;
+} {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new BadRequestException("Request body is required.");
+  }
+
+  const input = body as Record<string, unknown>;
+  return removeUndefined({
+    content: optionalTrimmedString(input.content, "content"),
+    summary: optionalTrimmedString(input.summary, "summary"),
+    category: parseMemoryCategory(input.category),
+    status: parseKnowledgeStatusValue(input.status)
+  });
+}
+
+function parseMemoryMergeBody(body: unknown) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new BadRequestException("Request body is required.");
+  }
+
+  const input = body as Record<string, unknown>;
+  if (!Array.isArray(input.memoryIds)) {
+    throw new BadRequestException("memoryIds must be an array.");
+  }
+
+  const memoryIds = input.memoryIds.filter((value): value is string => typeof value === "string" && value.length > 0);
+  if (memoryIds.length < 2) {
+    throw new BadRequestException("At least two memoryIds are required.");
+  }
+
+  return {
+    memoryIds,
+    content: optionalTrimmedString(input.content, "content")
+  };
+}
+
+function parseEntityPatchBody(body: unknown): { summary?: string; status?: KnowledgeStatus } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new BadRequestException("Request body is required.");
+  }
+
+  const input = body as Record<string, unknown>;
+  return removeUndefined({
+    summary: optionalTrimmedString(input.summary, "summary"),
+    status: parseKnowledgeStatusValue(input.status)
+  });
+}
+
+function parseRefreshLimitBody(body: unknown) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return undefined;
+  }
+
+  const limit = (body as { limit?: unknown }).limit;
+  if (limit === undefined) {
+    return undefined;
+  }
+  if (typeof limit !== "number" || !Number.isFinite(limit)) {
+    throw new BadRequestException("limit must be a number.");
+  }
+  return Math.min(Math.max(Math.trunc(limit), 1), 200);
+}
+
+function parseKnowledgeStatus(status: string | undefined, optional: true): KnowledgeStatus | undefined;
+function parseKnowledgeStatus(status: string | undefined, optional?: false): KnowledgeStatus;
+function parseKnowledgeStatus(status: string | undefined, optional = false) {
+  if (!status && optional) {
+    return undefined;
+  }
+  return parseKnowledgeStatusValue(status);
+}
+
+function parseKnowledgeStatusValue(value: unknown): KnowledgeStatus | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+
+  if (value === "active" || value === "disabled" || value === "deleted" || value === "merged") {
+    return value;
+  }
+
+  throw new BadRequestException(`Unsupported knowledge status: ${String(value)}`);
+}
+
+function parseMemoryCategory(value: unknown): MemoryCategory | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+
+  if (
+    value === "preference" ||
+    value === "professional_profile" ||
+    value === "workflow_pattern" ||
+    value === "milestone" ||
+    value === "platform_fact" ||
+    value === "correction" ||
+    value === "general"
+  ) {
+    return value;
+  }
+
+  throw new BadRequestException(`Unsupported memory category: ${String(value)}`);
+}
+
+function optionalTrimmedString(value: unknown, name: string) {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+
+  if (typeof value !== "string") {
+    throw new BadRequestException(`${name} must be a string.`);
+  }
+
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function isSideEffectingStep(step: GeneratedPlanRecord["plan"]["steps"][number]) {
@@ -1402,6 +1804,351 @@ function defaultPlannerToolCatalog(): ToolCatalogItem[] {
   ];
 }
 
+async function buildReadOnlyPlatformKnowledge(input: {
+  userId: string;
+  message: string;
+  requestContext: Record<string, JsonValue>;
+  resourceContext: UserResourceContext;
+  connectionRepository: ConnectionRepository;
+}): Promise<KnowledgeContextItem[]> {
+  if (!shouldFetchReadOnlyGitHubContext(input.message)) {
+    return [];
+  }
+
+  const repository = resolveReadOnlyGitHubRepository(input.message, input.requestContext, input.resourceContext);
+  if (!repository) {
+    const repositories = input.resourceContext.resources.github.repositories;
+    if (repositories.length > 1) {
+      return [
+        {
+          type: "connection",
+          id: "github_repository_choice_required",
+          platform: "github",
+          title: "GitHub repository choice required",
+          freshness: new Date().toISOString(),
+          text: `You have multiple GitHub repositories connected: ${repositories
+            .map((repo) => repo.fullName)
+            .join(", ")}. Choose one in the resource selector, then ask again.`,
+          payload: {
+            reason: "multiple_github_repositories",
+            repositories: repositories.map((repo) => ({
+              fullName: repo.fullName,
+              branch: repo.branch,
+              title: repo.title
+            }))
+          }
+        }
+      ];
+    }
+
+    return [];
+  }
+
+  return fetchGitHubRecentCommitsKnowledge(input.userId, repository, input.connectionRepository);
+}
+
+async function buildReadOnlyKnowledgeFromPlan(
+  userId: string,
+  plan: NonNullable<PlannerChatResponse["plan"]>,
+  connectionRepository: ConnectionRepository
+) {
+  const githubStep = plan.steps.find((step) => step.platform === "github" && step.action === "get_recent_commits");
+  if (!githubStep) {
+    return [];
+  }
+
+  const repoOwner = safeString(githubStep.input.repoOwner);
+  const repoName = safeString(githubStep.input.repoName);
+  if (!repoOwner || !repoName) {
+    return [];
+  }
+
+  return fetchGitHubRecentCommitsKnowledge(
+    userId,
+    {
+      owner: repoOwner,
+      name: repoName,
+      fullName: `${repoOwner}/${repoName}`,
+      branch: safeString(githubStep.input.branch) ?? "main",
+      title: `${repoOwner}/${repoName}`
+    },
+    connectionRepository
+  );
+}
+
+async function fetchGitHubRecentCommitsKnowledge(
+  userId: string,
+  repository: ReadOnlyGitHubRepository,
+  connectionRepository: ConnectionRepository
+): Promise<KnowledgeContextItem[]> {
+  const credential = await connectionRepository.getAccessTokenForUser(userId, "github").catch(() => null);
+  if (!credential) {
+    return [
+      {
+        type: "connection",
+        id: "github_connection_required",
+        platform: "github",
+        title: "GitHub connection required",
+        freshness: new Date().toISOString(),
+        text: "GitHub read-only context could not be refreshed because no connected GitHub account token is available.",
+        payload: {
+          reason: "missing_github_connection",
+          repositoryFullName: repository.fullName
+        }
+      }
+    ];
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${githubMcpBaseUrl()}/tools/get-recent-commits`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${credential.accessToken}`,
+        "X-Cortex-Connection-Id": credential.connection.id
+      },
+      body: JSON.stringify({
+        repoOwner: repository.owner,
+        repoName: repository.name,
+        branch: repository.branch
+      })
+    });
+  } catch (error) {
+    return [
+      githubReadOnlyFailureKnowledge(repository, `GitHub read-only service is unavailable: ${messageFromUnknown(error)}`)
+    ];
+  }
+
+  const rawText = await response.text();
+  const payload = parseJsonPayload(rawText);
+  if (!response.ok) {
+    return [
+      githubReadOnlyFailureKnowledge(
+        repository,
+        `GitHub read-only refresh failed: ${readablePlatformError(payload)}`,
+        toJsonRecord(payload)
+      )
+    ];
+  }
+
+  const parsed = GitHubRecentCommitsResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    return [
+      githubReadOnlyFailureKnowledge(repository, "GitHub read-only refresh returned an invalid response.", {
+        issues: toJsonRecord(parsed.error.flatten())
+      })
+    ];
+  }
+
+  return [githubRecentCommitsKnowledgeItem(repository, parsed.data)];
+}
+
+function githubRecentCommitsKnowledgeItem(
+  repository: ReadOnlyGitHubRepository,
+  response: GitHubRecentCommitsResponse
+): KnowledgeContextItem {
+  const fullName = response.repository?.fullName ?? repository.fullName;
+  const commits = response.commits.slice(0, 12);
+  const commitText = commits
+    .map((commit) => `${commit.message} by ${commit.authorName} at ${commit.authoredAt}`)
+    .join("; ");
+  const repositoryText = response.repository
+    ? `Repository ${response.repository.fullName} has ${response.repository.stargazersCount} stars, ${response.repository.forksCount} forks, ${response.repository.openIssuesCount} open issues, visibility ${response.repository.visibility}, and latest push ${response.repository.pushedAt ?? "unknown"}.`
+    : `Repository ${fullName} on branch ${response.branch}.`;
+
+  return {
+    type: "artifact",
+    id: `github_recent_commits:${response.cacheKey}`,
+    platform: "github",
+    title: `GitHub recent commits: ${fullName}`,
+    freshness: new Date().toISOString(),
+    url: response.repoUrl,
+    text: `${repositoryText} Recent commits: ${commitText}. Summary hints: ${response.summaryHints.join(" ")}`,
+    payload: toJsonRecord({
+      source: "github_readonly_chat_context",
+      repositoryFullName: fullName,
+      branch: response.branch,
+      repoUrl: response.repoUrl,
+      cacheKey: response.cacheKey,
+      commits: commits.map((commit) => ({
+        sha: commit.sha,
+        message: commit.message,
+        authorName: commit.authorName,
+        authorLogin: commit.authorLogin ?? null,
+        authoredAt: commit.authoredAt,
+        url: commit.url
+      })),
+      repository: response.repository ? toJsonRecord(response.repository) : undefined,
+      summaryHints: response.summaryHints,
+      rateLimit: response.rateLimit ? toJsonRecord(response.rateLimit) : undefined
+    })
+  };
+}
+
+function githubReadOnlyFailureKnowledge(
+  repository: ReadOnlyGitHubRepository,
+  message: string,
+  payload: ChatJsonRecord = {}
+): KnowledgeContextItem {
+  return {
+    type: "connection",
+    id: `github_readonly_failure:${repository.fullName}:${repository.branch}`,
+    platform: "github",
+    title: `GitHub read-only refresh failed: ${repository.fullName}`,
+    freshness: new Date().toISOString(),
+    text: message,
+    payload: {
+      source: "github_readonly_chat_context",
+      repositoryFullName: repository.fullName,
+      branch: repository.branch,
+      ...payload
+    }
+  };
+}
+
+function answerFromReadOnlyKnowledge(
+  message: string,
+  knowledge: KnowledgeContextItem[],
+  plannerResponse: PlannerChatResponse
+): NonNullable<ChatMessageResponse["answer"]> {
+  const githubContext = knowledge.find((item) => item.payload.source === "github_readonly_chat_context");
+  if (!githubContext) {
+    return {
+      text:
+        "This looks like a read-only question, so I did not create an approval-gated run. I could not retrieve fresh connected-platform context yet; choose a connected GitHub repository or reconnect GitHub and ask again.",
+      sources: []
+    };
+  }
+
+  const payload = asChatRecord(githubContext.payload);
+  const commits = Array.isArray(payload.commits) ? payload.commits.map(asChatRecord) : [];
+  const commitLines = commits
+    .slice(0, 6)
+    .map((commit: ChatJsonRecord) => {
+      const messageText = safeString(commit.message) ?? "Untitled commit";
+      const author = safeString(commit.authorName) ?? "unknown author";
+      const authoredAt = safeString(commit.authoredAt) ?? "unknown time";
+      return `- ${messageText} (${author}, ${authoredAt})`;
+    })
+    .join("\n");
+  const repo = safeString(payload.repositoryFullName) ?? githubContext.title ?? "the selected GitHub repository";
+  const intro = plannerResponse.audit.status === "ok" ? "" : "";
+
+  return {
+    text: `${intro}I treated this as a read-only connected-platform question, so no approval run was created.\n\nFor ${repo}, the current context is:\n${commitLines || githubContext.text}`,
+    sources: knowledge.map(knowledgeItemSource).slice(0, 6)
+  };
+}
+
+function knowledgeItemSource(item: KnowledgeContextItem) {
+  return removeUndefined({
+    type: item.type,
+    id: item.id,
+    platform: item.platform,
+    title: item.title,
+    freshness: item.freshness,
+    url: item.url
+  });
+}
+
+function shouldFetchReadOnlyGitHubContext(message: string) {
+  const text = message.toLowerCase();
+  const mentionsGitHubContext = /\b(github|repo|repository|commit|commits|branch|pull request|pr|issue|progress|codebase)\b/.test(text);
+  if (!mentionsGitHubContext) {
+    return false;
+  }
+
+  const requestsExternalWrite =
+    /\b(post|publish|linkedin|share on linkedin|log|record|write|append|upsert|sheet|spreadsheet|tracker|send)\b/.test(text);
+  return !requestsExternalWrite;
+}
+
+function resolveReadOnlyGitHubRepository(
+  message: string,
+  requestContext: Record<string, JsonValue>,
+  resourceContext: UserResourceContext
+): ReadOnlyGitHubRepository | null {
+  const selectedGitHub = asChatRecord(asChatRecord(requestContext.selectedResources).github);
+  const selectedFullName =
+    safeString(selectedGitHub.selectedRepositoryFullName) ??
+    safeString(selectedGitHub.repositoryFullName) ??
+    safeString(selectedGitHub.fullName);
+  const explicitOwner = safeString(requestContext.repoOwner) ?? safeString(selectedGitHub.repoOwner);
+  const explicitName = safeString(requestContext.repoName) ?? safeString(selectedGitHub.repoName);
+  const explicitBranch = safeString(requestContext.branch) ?? safeString(selectedGitHub.branch);
+
+  if (selectedFullName) {
+    const split = splitRepositoryFullName(selectedFullName);
+    if (split) {
+      const known = resourceContext.resources.github.repositories.find((repo) => repo.fullName === selectedFullName);
+      return {
+        owner: split.owner,
+        name: split.name,
+        fullName: selectedFullName,
+        branch: explicitBranch ?? known?.branch ?? known?.defaultBranch ?? "main",
+        title: known?.title ?? selectedFullName
+      };
+    }
+  }
+
+  if (explicitOwner && explicitName) {
+    return {
+      owner: explicitOwner,
+      name: explicitName,
+      fullName: `${explicitOwner}/${explicitName}`,
+      branch: explicitBranch ?? "main",
+      title: `${explicitOwner}/${explicitName}`
+    };
+  }
+
+  const lowered = message.toLowerCase();
+  const mentioned = resourceContext.resources.github.repositories.find(
+    (repo) => lowered.includes(repo.fullName.toLowerCase()) || lowered.includes(repo.name.toLowerCase())
+  );
+  const repository =
+    mentioned ??
+    resourceContext.defaults.github?.repository ??
+    (resourceContext.resources.github.repositories.length === 1 ? resourceContext.resources.github.repositories[0] : null);
+  if (!repository) {
+    return null;
+  }
+
+  return {
+    owner: repository.owner,
+    name: repository.name,
+    fullName: repository.fullName,
+    branch: explicitBranch ?? repository.branch ?? repository.defaultBranch ?? "main",
+    title: repository.title
+  };
+}
+
+function isReadOnlyExecutionPlan(plan: NonNullable<PlannerChatResponse["plan"]>) {
+  return plan.steps.length > 0 && plan.steps.every((step) => !isSideEffectingStep(step));
+}
+
+function githubMcpBaseUrl() {
+  return process.env.MCP_GITHUB_URL ?? `http://localhost:${DEFAULT_PORTS.githubMcp}`;
+}
+
+function asChatRecord(value: unknown): ChatJsonRecord {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as ChatJsonRecord) : {};
+}
+
+function safeString(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function splitRepositoryFullName(value: string) {
+  const [owner, name] = value.split("/", 2).map((part) => part.trim()).filter(Boolean);
+  return owner && name ? { owner, name } : null;
+}
+
+function readablePlatformError(payload: unknown) {
+  const record = asChatRecord(payload);
+  return safeString(record.message) ?? safeString(record.code) ?? "unknown error";
+}
+
 function plannerBaseUrl() {
   return process.env.PLANNER_URL ?? `http://localhost:${DEFAULT_PORTS.planner}`;
 }
@@ -1450,6 +2197,24 @@ function deepMergeJson(left: ChatJsonRecord, right: ChatJsonRecord): ChatJsonRec
 
 function isJsonRecord(value: unknown): value is ChatJsonRecord {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function removeUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map(removeUndefined) as T;
+  }
+
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+
+  const next: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (child !== undefined) {
+      next[key] = removeUndefined(child);
+    }
+  }
+  return next as T;
 }
 
 function messageFromUnknown(error: unknown) {
@@ -1656,7 +2421,15 @@ function webBaseUrl() {
 }
 
 @Module({
-  controllers: [HealthController, MeController, SagaController, ChatController, PlansController, ConnectionsController],
+  controllers: [
+    HealthController,
+    MeController,
+    SagaController,
+    ChatController,
+    KnowledgeController,
+    PlansController,
+    ConnectionsController
+  ],
   providers: [
     {
       provide: DATABASE,
@@ -1674,6 +2447,11 @@ function webBaseUrl() {
     {
       provide: ChatRepository,
       useFactory: (database: Database) => new ChatRepository(database),
+      inject: [DATABASE]
+    },
+    {
+      provide: KnowledgeRepository,
+      useFactory: (database: Database) => new KnowledgeRepository(database, createEmbeddingProviderFromEnv()),
       inject: [DATABASE]
     },
     {
@@ -1711,9 +2489,12 @@ function webBaseUrl() {
     },
     {
       provide: McpWorkflowExecutor,
-      useFactory: (sagaRepository: SagaRepository, connectionRepository: ConnectionRepository) =>
-        new McpWorkflowExecutor(sagaRepository, undefined, connectionRepository),
-      inject: [SagaRepository, ConnectionRepository]
+      useFactory: (
+        sagaRepository: SagaRepository,
+        connectionRepository: ConnectionRepository,
+        knowledgeRepository: KnowledgeRepository
+      ) => new McpWorkflowExecutor(sagaRepository, undefined, connectionRepository, undefined, undefined, knowledgeRepository),
+      inject: [SagaRepository, ConnectionRepository, KnowledgeRepository]
     }
   ]
 })

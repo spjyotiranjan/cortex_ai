@@ -70,7 +70,7 @@ Roadmap direction after Phase 12:
 - Phase 12.7 added production-parity resource context, active GitHub repository sync through the MCP boundary, removed the raw command panel from the product web path, and keeps local-only runtime paths out of normal manual testing.
 - Phase 13 implemented full-plan approval before side-effecting external work while allowing answer-only chat to remain non-executing. Active read-only knowledge refreshes remain future work.
 - Phase 14 replaces the simulator-first UI with a chat-first product workspace plus control dashboards.
-- Phase 15 adds a user knowledge graph and automatic memory with Postgres pgvector.
+- Phase 15 adds a user knowledge graph and automatic memory with Postgres pgvector. The first implementation stores source records, extracted memories, embeddings, graph entities/relations, metric snapshots, and audit events; chat and completed runs feed retrieval context back into planner calls.
 
 ## Production-Parity Runtime Rule
 
@@ -221,9 +221,19 @@ Responsibilities:
 - Store conversation messages, extracted memories, knowledge entities, knowledge relations, platform snapshots, source records, embeddings, and memory audit events in Postgres.
 - Use pgvector for semantic retrieval.
 - Automatically extract memory and graph candidates from conversations, completed runs, user corrections, artifacts, and read-only platform refreshes.
-- Model user-scoped entities such as connected accounts, repositories, commits, LinkedIn posts, Google Sheets rows, Saga runs, artifacts, preferences, and milestones.
+- Model user-scoped entities such as chat conversations, connected accounts, repositories, connected resources, per-run tools, commits, LinkedIn posts, Google Sheets rows, Saga runs, artifacts, memories, preferences, snapshots, and milestones.
 - Let users view, edit, delete, disable, merge, and re-index memories and graph-derived knowledge.
 - Provide retrieved knowledge to answer synthesis and to the planner without bypassing approval for side-effecting actions.
+
+Implemented Phase 15 behavior:
+
+- `knowledge_source_records` normalizes user-owned source text from conversation messages, chat conversations, Saga runs, Saga steps, artifacts, snapshots, corrections, and resource context.
+- `user_memories`, `knowledge_entities`, `knowledge_relations`, and `platform_metric_snapshots` store extracted memory and graph state with user ownership and lifecycle status.
+- `memory_embeddings` stores pgvector embeddings for source records, memories, graph entities, and snapshots.
+- `memory_audit_events` records extraction, edits, deletes, merges, re-indexing, retrieval, and embedding failures.
+- `KnowledgeRepository` retrieves semantic context when LangChain OpenAI embeddings are configured and falls back to recent durable records without generating fake embeddings. It also retrieves compact deterministic graph facts from active graph nodes and one-hop relations for every chat after the latest knowledge refresh.
+- The API injects retrieved vector memory, deterministic graph facts, and resource context into planner requests, while approval gating for all side-effecting steps remains unchanged.
+- The web dashboard exposes a `react-force-graph-2d` Knowledge canvas for node/edge inspection plus user controls for memory and graph correction, deletion, disabling, merging, and re-indexing.
 
 ## Durable State
 

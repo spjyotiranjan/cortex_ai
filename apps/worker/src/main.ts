@@ -3,9 +3,11 @@ import { DEFAULT_PORTS, SERVICE_NAMES, createHealthResponse } from "@cortex/shar
 import {
   EXECUTION_QUEUE_NAMES,
   ConnectionRepository,
+  KnowledgeRepository,
   SagaRepository,
   closeExecutionQueues,
   createDatabase,
+  createEmbeddingProviderFromEnv,
   createExecutionQueues,
   createExecutionWorkerPool,
   redisConnectionFromEnv,
@@ -18,11 +20,13 @@ const server = Fastify({ logger: true });
 const database = createDatabase();
 const repository = new SagaRepository(database);
 const connectionRepository = new ConnectionRepository(database);
+const knowledgeRepository = new KnowledgeRepository(database, createEmbeddingProviderFromEnv());
 const connection = redisConnectionFromEnv();
 const queues = createExecutionQueues(connection);
 const workerPool = createExecutionWorkerPool({
   repository,
   connectionRepository,
+  knowledgeIndexer: knowledgeRepository,
   queues,
   connection
 });

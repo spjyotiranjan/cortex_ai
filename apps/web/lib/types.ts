@@ -242,6 +242,123 @@ export interface ConversationSummaryView {
   updatedAt: string;
 }
 
+export type MemoryStatus = "active" | "disabled" | "deleted" | "merged";
+export type MemoryCategory =
+  | "preference"
+  | "professional_profile"
+  | "workflow_pattern"
+  | "milestone"
+  | "platform_fact"
+  | "correction"
+  | "general";
+
+export interface UserMemoryView {
+  id: string;
+  userId: string;
+  sourceRecordId: string;
+  category: MemoryCategory;
+  status: MemoryStatus;
+  content: string;
+  summary: string;
+  confidence: number;
+  payload: JsonRecord;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeEntityView {
+  id: string;
+  userId: string;
+  entityType: string;
+  status: MemoryStatus;
+  platform: Platform | null;
+  name: string;
+  normalizedKey: string;
+  summary: string;
+  sourceRecordId: string | null;
+  confidence: number;
+  payload: JsonRecord;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeSearchResultView {
+  type: "run" | "artifact" | "memory" | "platform_snapshot" | "connection" | "planner";
+  id: string;
+  platform?: Platform;
+  title?: string;
+  freshness?: string;
+  url?: string;
+  text: string;
+  payload: JsonRecord;
+  score?: number;
+  ownerType?: string;
+  ownerId?: string;
+}
+
+export interface KnowledgeSearchResponse {
+  userId: string;
+  query: string;
+  results: KnowledgeSearchResultView[];
+}
+
+export interface KnowledgeGraphNodeView {
+  id: string;
+  entityId: string;
+  type: string;
+  label: string;
+  summary: string;
+  description: string;
+  platform: Platform | null;
+  status: MemoryStatus;
+  sourceRecordId: string | null;
+  sourceType: string | null;
+  sourceId: string | null;
+  payload: JsonRecord;
+  runId?: string;
+  conversationId?: string;
+  artifactId?: string;
+  url?: string | null;
+  updatedAt: string;
+  confidence: number;
+}
+
+export interface KnowledgeGraphEdgeView {
+  id: string;
+  source: string;
+  target: string;
+  type: string;
+  label: string;
+  description: string;
+  contextSummary: string;
+  status: MemoryStatus;
+  confidence: number;
+  sourceRecordId: string | null;
+  payload: JsonRecord;
+}
+
+export interface KnowledgeGraphResponse {
+  userId: string;
+  generatedAt: string;
+  nodes: KnowledgeGraphNodeView[];
+  edges: KnowledgeGraphEdgeView[];
+  stats: {
+    nodes: number;
+    edges: number;
+    byType: Record<string, number>;
+  };
+}
+
+export interface KnowledgeRefreshResponse {
+  userId: string;
+  indexedAt: string;
+  sourceRecords: number;
+  memories: number;
+  entities: number;
+  relations: number;
+  snapshots: number;
+}
+
 export interface ChatMessageView {
   id: string;
   conversationId: string;
@@ -268,6 +385,8 @@ export interface DashboardResponse {
     totalRuns: number;
     pendingApprovals: number;
     artifacts: number;
+    memories: number;
+    knowledgeEntities: number;
     needsAttention: number;
     latestRun: {
       id: string;
@@ -287,6 +406,10 @@ export interface DashboardResponse {
   artifacts: UserArtifactView[];
   approvalQueue: GeneratedPlanView[];
   conversations: ConversationSummaryView[];
+  knowledge: {
+    memories: UserMemoryView[];
+    entities: KnowledgeEntityView[];
+  };
 }
 
 export type InspectorSelection =
@@ -311,12 +434,13 @@ export const oauthProviderOptions: Array<{ id: "github" | "google" | "linkedin";
   { id: "linkedin", label: "LinkedIn" }
 ];
 
-export type DashboardViewKey = "sources" | "runs" | "approvals" | "artifacts" | "conversations" | "operations";
+export type DashboardViewKey = "sources" | "runs" | "approvals" | "knowledge" | "artifacts" | "conversations" | "operations";
 
 export const dashboardViewLabels: Record<DashboardViewKey, string> = {
   sources: "Sources",
   runs: "Runs",
   approvals: "Approvals",
+  knowledge: "Knowledge",
   artifacts: "Artifacts",
   conversations: "Conversations",
   operations: "Operations"

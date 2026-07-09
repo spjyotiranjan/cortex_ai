@@ -149,6 +149,15 @@ Phase 13 full-plan approval behavior:
 - `POST /plans/:planId/reject` and `POST /plans/:planId/cancel` persist the decision and cancel the linked non-executing run.
 - The API and worker both gate execution: direct queue attempts for unapproved chat-generated runs fail, and stale queued jobs cannot move those runs to `RUNNING`.
 
+Phase 15 knowledge and memory behavior:
+
+- Local Postgres uses a pgvector-capable image and migration `006_knowledge_memory.sql` creates the vector-backed persistence layer.
+- `apps/api` indexes chat turns and refreshes user knowledge before calling the planner, then passes retrieved memories, source records, graph entities, platform snapshots, and connected-resource context as planner knowledge.
+- `apps/worker` triggers a non-blocking knowledge refresh after a run reaches `COMPLETED`; indexing failures are logged/audited and do not roll back Saga completion.
+- Embeddings are generated through LangChain JS `OpenAIEmbeddings` when `OPENAI_API_KEY` is visible to the API or worker. If embeddings are not configured, the system stores durable source/memory/graph records and uses recent-record retrieval; it does not create fake vectors.
+- The web dashboard exposes memory and graph controls through authenticated `/me/memories/*` and `/knowledge/*` endpoints.
+- User-disabled or deleted memories/entities remain disabled or deleted on later automatic indexing.
+
 ## GitHub
 
 Initial capabilities:

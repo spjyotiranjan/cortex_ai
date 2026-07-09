@@ -362,6 +362,11 @@ h3 {
   color: #dbe8f8;
 }
 
+.danger-button {
+  border-color: rgba(255, 114, 114, 0.34);
+  color: #ffc4c4;
+}
+
 .icon-button {
   display: inline-grid;
   place-items: center;
@@ -375,7 +380,7 @@ h3 {
 
 .insight-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(148px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
   gap: 12px;
 }
 
@@ -466,6 +471,147 @@ h3 {
   grid-template-columns: repeat(3, minmax(180px, 1fr));
   gap: 12px;
   margin-top: 12px;
+}
+
+.knowledge-search,
+.knowledge-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.knowledge-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.knowledge-graph-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  gap: 12px;
+  align-items: stretch;
+}
+
+.knowledge-graph-canvas,
+.knowledge-graph-empty {
+  position: relative;
+  min-height: 560px;
+  overflow: hidden;
+  border: 1px solid rgba(76, 211, 255, 0.2);
+  border-radius: 8px;
+  background:
+    radial-gradient(circle at 20% 20%, rgba(76, 211, 255, 0.16), transparent 32%),
+    radial-gradient(circle at 82% 18%, rgba(78, 226, 190, 0.13), transparent 28%),
+    radial-gradient(circle at 54% 82%, rgba(245, 189, 75, 0.1), transparent 30%),
+    linear-gradient(135deg, rgba(5, 10, 22, 0.88), rgba(5, 9, 16, 0.9)),
+    repeating-linear-gradient(90deg, rgba(76, 211, 255, 0.07) 0 1px, transparent 1px 42px),
+    repeating-linear-gradient(0deg, rgba(78, 226, 190, 0.045) 0 1px, transparent 1px 42px);
+}
+
+.knowledge-graph-empty,
+.knowledge-graph-loading {
+  display: grid;
+  place-items: center;
+  min-height: 560px;
+  color: #8fa3ba;
+  font-weight: 750;
+}
+
+.knowledge-graph-tooltip {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: grid;
+  gap: 5px;
+  max-width: min(360px, calc(100% - 24px));
+  padding: 10px 12px;
+  border: 1px solid rgba(118, 228, 255, 0.26);
+  border-radius: 8px;
+  background: rgba(7, 12, 22, 0.86);
+  color: #dbeafe;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(14px);
+}
+
+.knowledge-graph-tooltip span {
+  color: #9fb2c9;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.knowledge-detail-panel {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-height: 560px;
+  padding: 14px;
+  overflow: auto;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  background: rgba(7, 13, 25, 0.66);
+}
+
+.knowledge-detail-panel p {
+  color: #aebdd0;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-json {
+  max-height: 260px;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  background: rgba(2, 6, 14, 0.64);
+  color: #b9c8dc;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.knowledge-lower-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(280px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.knowledge-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(280px, 1fr);
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.knowledge-list {
+  max-height: 520px;
+}
+
+.knowledge-results {
+  max-height: 220px;
+  margin-bottom: 12px;
+}
+
+.knowledge-record textarea {
+  min-height: 94px;
+}
+
+.memory-select {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.memory-select input {
+  width: auto;
+  margin-top: 2px;
 }
 
 .data-list {
@@ -996,7 +1142,10 @@ textarea:focus {
   .run-dashboard-grid,
   .operations-grid,
   .source-grid,
-  .source-data-grid {
+  .source-data-grid,
+  .knowledge-graph-layout,
+  .knowledge-lower-grid,
+  .knowledge-grid {
     grid-template-columns: 1fr;
   }
 
@@ -1042,6 +1191,17 @@ textarea:focus {
   .secondary-button,
   .view-chip {
     width: 100%;
+  }
+
+  .knowledge-toolbar {
+    grid-template-columns: 1fr;
+  }
+
+  .knowledge-detail-panel,
+  .knowledge-graph-canvas,
+  .knowledge-graph-empty,
+  .knowledge-graph-loading {
+    min-height: 420px;
   }
 }
 

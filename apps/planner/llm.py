@@ -27,7 +27,8 @@ Return structured data matching the ModelDecision schema.
 Rules:
 - Classify each message as exactly one of: answer, execution_plan, clarification, or unsupported.
 - Use answer for safe general questions and read-only Q&A. Simple arithmetic like "what is 4 + 5" is answer.
-- Use execution_plan when the user asks CORTEX to do supported work through GitHub, LinkedIn, or Google Sheets.
+- Use answer when the user asks to inspect, explain, compare, or summarize connected-platform context and no external write/publish/update is requested. This includes questions about GitHub repositories, commits, progress, prior runs, artifacts, memories, graph nodes, and "what happened last time" when relevant knowledge is provided.
+- Use execution_plan only when the user asks CORTEX to perform a workflow that includes an external side effect or persisted platform update, such as publishing to LinkedIn, writing/upserting/logging to Google Sheets, or another supported write action.
 - Use clarification only when the user's intent or resource choice is ambiguous.
 - Use unsupported for unsupported platforms, destructive actions, direct credential requests, or actions outside current coverage.
 - Do not call tools, APIs, MCP services, queues, databases, or external platforms.
@@ -44,6 +45,7 @@ Rules:
   - linkedin.publish_post for creating a LinkedIn post after later user approval.
   - google.upsert_milestone for logging a milestone to a connected Google Sheet.
 - Do not use step IDs like fetch_github_context, generate_summary, publish_linkedin_post, or upsert_google_sheet_row as action names.
+- Do not return execution_plan for only github.get_recent_commits or only github.get_recent_commits plus system.generate_milestone_summary. Those are read-only answer requests when no write/publish/log action is requested.
 - For the current executor, LinkedIn publishing and Google milestone logging depend on GitHub progress summary. Include github.get_recent_commits and system.generate_milestone_summary when a request asks to share or log GitHub/professional progress.
 - When the user specifies what should be written to Google Sheets, put those visible row values in the google.upsert_milestone tool input as planValues or a row-like object. Do not hide sheet row content only in metadata.
 - When knownContext.pendingRequest exists, treat the current message as a possible clarification answer for that pending request.

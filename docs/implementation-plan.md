@@ -542,7 +542,7 @@ Deliverables:
 - Tables for conversations, messages, extracted memories, memory embeddings, memory audit events, knowledge entities, knowledge relations, source records, and platform metric snapshots.
 - Knowledge graph model for users, connected accounts, repositories, commits, LinkedIn posts, Google Sheets rows, Saga runs, steps, artifacts, user preferences, and important professional milestones.
 - Automatic memory and graph extraction from conversations, completed runs, user corrections, platform artifacts, and read-only platform refreshes.
-- Embedding generation through the OpenAI provider adapter.
+- Embedding generation through the LangChain OpenAI embeddings adapter.
 - Semantic retrieval over memories, artifacts, conversation turns, and graph nodes using pgvector.
 - Knowledge query service that supports chat answers about previous flows and connected-platform data, including questions like metrics, status, history, and "what happened last time" queries.
 - Controls to view, edit, delete, disable, merge, and re-index memories and graph-derived knowledge.
@@ -554,6 +554,25 @@ Exit criteria:
 - User memories, graph entities, embeddings, and platform snapshots are isolated by authenticated user.
 - Users can inspect, correct, delete, and disable automatically stored memories and graph-derived knowledge.
 - Memory and graph retrieval improve repeated workflow planning and knowledge answers without bypassing plan approval for side-effecting actions.
+
+Implemented:
+
+- `infra/postgres/migrations/006_knowledge_memory.sql` enables pgvector and adds user-scoped source records, memories, memory embeddings, memory audit events, knowledge entities, knowledge relations, and platform metric snapshots.
+- Local Postgres now uses the `pgvector/pgvector:pg16` image so local and production-like runs can apply the same pgvector migration.
+- `packages/orchestrator/src/knowledge-repository.ts` owns deterministic source indexing, conservative memory/entity extraction, graph relation/snapshot upserts, semantic search over pgvector embeddings, recent fallback retrieval, and user controls for edit, disable, delete, merge, and re-index.
+- `packages/orchestrator/src/embedding-provider.ts` uses LangChain JS `OpenAIEmbeddings` from env configuration. Product runtime does not use fake embeddings; tests may pass their own provider.
+- `POST /chat/messages` indexes conversation turns, refreshes user knowledge, retrieves memory/graph/snapshot context, and passes that context to the planner alongside connected-resource context.
+- `POST /chat/messages` also enriches read-only GitHub/context questions with authenticated connected-account context and returns sourced answers without creating approval-gated Saga runs. Only requests that write, publish, log, or update external platforms become approval plans.
+- Completed worker runs trigger non-blocking knowledge refresh after Saga finalization; failed indexing is logged/audited and does not roll back completed Saga state.
+- `GET /me/dashboard` returns a knowledge slice with recent active memories and graph entities for the authenticated user.
+- `GET /me/memories`, `PATCH /me/memories/:memoryId`, `DELETE /me/memories/:memoryId`, `POST /me/memories/:memoryId/reindex`, and `POST /me/memories/merge` expose memory controls.
+- `GET /knowledge/search`, `POST /knowledge/refresh`, `GET /knowledge/entities`, `GET /knowledge/entities/:entityId`, `PATCH /knowledge/entities/:entityId`, `DELETE /knowledge/entities/:entityId`, and `POST /knowledge/entities/:entityId/reindex` expose authenticated knowledge graph and retrieval controls.
+- `apps/web` adds a Knowledge dashboard tab for memory search, re-indexing, edit, disable, delete, merge, and graph entity controls.
+- Phase 15.1 extends the graph projection instead of replacing it: `chat_conversation`, `tool`, `memory`, `platform_snapshot`, and `connected_resource` are valid graph entity types, and `chat_conversation` is a source record type.
+- `KnowledgeRepository` now indexes session-level chat conversation nodes, Saga run nodes, per-step tool nodes, connected repositories/resources, memory nodes, artifacts, milestones, and human-readable relations such as `created_run`, `extracted_memory`, `executed_tool`, `used_repository`, `used_resource`, `produced_artifact`, `describes`, and `produced_milestone`.
+- `GET /knowledge/graph?limit=150&query=&status=active` returns user-scoped graph nodes, edges, and stats for the interactive canvas. Edges include `description`, `contextSummary`, operation, reason, source, and relevant IDs in relation payloads.
+- `POST /chat/messages` refreshes knowledge after current connected-resource sync, retrieves compact deterministic graph facts with `KNOWLEDGE_GRAPH_CONTEXT_LIMIT`, and passes those facts to the planner alongside vector memory and resource context. The graph is retrieval context only; side-effecting plans still require full approval.
+- `apps/web` uses `react-force-graph-2d` for a physics-based Knowledge canvas with node/edge selection, type filters, fit-to-view, readable details, and actions that open related runs, conversations, and artifacts.
 
 ## Phase 16: General Current-Platform Agent Execution
 

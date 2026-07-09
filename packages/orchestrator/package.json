@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@cortex/shared": "0.1.0",
+    "@langchain/openai": "^0.6.2",
     "bullmq": "^5.0.0",
     "pg": "^8.22.0"
   },

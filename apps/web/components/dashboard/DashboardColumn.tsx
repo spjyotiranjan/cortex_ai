@@ -8,6 +8,7 @@ import { RunsPanel } from "./RunsPanel";
 import { ApprovalsPanel } from "./ApprovalsPanel";
 import { ArtifactsPanel } from "./ArtifactsPanel";
 import { ConversationsPanel } from "./ConversationsPanel";
+import { KnowledgePanel } from "./KnowledgePanel";
 import { OperationsPanel } from "./OperationsPanel";
 
 export function DashboardColumn() {
@@ -15,6 +16,7 @@ export function DashboardColumn() {
     activeDashboardView, setActiveDashboardView,
     dashboardSummary, dashboardRuns,
     approvalQueue, artifactHistory,
+    memories, knowledgeEntities,
     connectedPlatformCount, activeRunCount,
     isDashboardRefreshing, refreshDashboard,
     setErrorMessage,
@@ -81,12 +83,18 @@ export function DashboardColumn() {
             <strong>{dashboardSummary?.artifacts ?? artifactHistory.length}</strong>
             <span>{dashboardSummary?.needsAttention ?? 0} need attention</span>
           </article>
+          <article className="metric-card">
+            <p className="eyebrow">Knowledge</p>
+            <strong>{dashboardSummary?.memories ?? memories.length}</strong>
+            <span>{dashboardSummary?.knowledgeEntities ?? knowledgeEntities.length} graph nodes</span>
+          </article>
         </section>
 
         {/* Active panel */}
         {activeDashboardView === "sources" ? <SourcesPanel /> : null}
         {activeDashboardView === "runs" ? <RunsPanel /> : null}
         {activeDashboardView === "approvals" ? <ApprovalsPanel /> : null}
+        {activeDashboardView === "knowledge" ? <KnowledgePanel /> : null}
         {activeDashboardView === "artifacts" ? <ArtifactsPanel /> : null}
         {activeDashboardView === "conversations" ? <ConversationsPanel /> : null}
         {activeDashboardView === "operations" ? <OperationsPanel /> : null}

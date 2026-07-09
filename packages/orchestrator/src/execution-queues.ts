@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Queue, Worker, type JobsOptions } from "bullmq";
 import type { SagaStepStatus } from "@cortex/shared";
 import type { ConnectionRepository } from "./connection-repository";
-import { McpWorkflowExecutor } from "./mcp-workflow-executor";
+import { McpWorkflowExecutor, type KnowledgeIndexer } from "./mcp-workflow-executor";
 import { SagaRepository, type SagaRunRecord, type SagaStepRecord } from "./saga-repository";
 
 export const EXECUTION_QUEUE_NAMES = {
@@ -53,6 +53,7 @@ export interface ExecutionWorkerPool {
 export interface CreateExecutionWorkerPoolOptions {
   repository: SagaRepository;
   connectionRepository?: ConnectionRepository;
+  knowledgeIndexer?: KnowledgeIndexer;
   queues: ExecutionQueues;
   connection?: RedisConnectionConfig;
   executor?: McpWorkflowExecutor;
@@ -175,7 +176,16 @@ export async function enqueueStepRetry(
 
 export function createExecutionWorkerPool(options: CreateExecutionWorkerPoolOptions): ExecutionWorkerPool {
   const connection = options.connection ?? redisConnectionFromEnv();
-  const executor = options.executor ?? new McpWorkflowExecutor(options.repository, undefined, options.connectionRepository);
+  const executor =
+    options.executor ??
+    new McpWorkflowExecutor(
+      options.repository,
+      undefined,
+      options.connectionRepository,
+      undefined,
+      undefined,
+      options.knowledgeIndexer
+    );
   const concurrency = options.concurrency ?? Number(process.env.WORKER_CONCURRENCY ?? 4);
   const workers: Worker[] = [
     new Worker<SagaControlJobData>(

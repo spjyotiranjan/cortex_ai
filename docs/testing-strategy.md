@@ -43,6 +43,7 @@ Cover:
 - Memory extraction filters and pgvector query builders.
 - Chat intent classification for answer-only, execution-plan, clarification, and unsupported messages.
 - Knowledge graph entity/relation normalization and source attribution helpers.
+- User memory lifecycle controls: edit, disable, delete, merge, and re-index preserve user intent across later refreshes.
 
 Examples:
 
@@ -94,8 +95,10 @@ Cover:
 - Product chat requests include API-built resource context and selected resource hints instead of raw repo owner/name or spreadsheet ID fields.
 - LangGraph approval interrupt tests prove a generated plan pauses before execution and resumes only after the API persists approval.
 - Memory retrieval returns only the authenticated user's memories.
+- Knowledge refresh indexes chat conversations, chat messages, completed and active runs, Saga steps/tools, connected resources, platform artifacts, memories, graph entities, relations, and metric snapshots for only the authenticated user.
 - Answer-only chat returns sourced responses without creating Saga runs or enqueueing side-effecting worker jobs.
-- Knowledge retrieval returns only the authenticated user's entities, memories, artifacts, and platform snapshots.
+- Knowledge retrieval returns only the authenticated user's entities, memories, artifacts, deterministic graph facts, and platform snapshots.
+- Deterministic graph retrieval expands one hop around matched nodes, respects `KNOWLEDGE_GRAPH_CONTEXT_LIMIT`, and does not send the full graph to the planner.
 - Read-only platform refreshes are audited, source-labeled, and do not perform writes or publishes.
 
 Use test Postgres and Redis containers.
@@ -131,7 +134,8 @@ Cover:
 - Payload inspector displays selected step data in advanced views.
 - LinkedIn connection row starts OAuth and reflects callback state.
 - Approval-required LinkedIn steps show an approve action and call `POST /runs/:runId/steps/:stepId/approve`.
-- Memory and knowledge views list, edit, disable, merge, and delete user-scoped records.
+- Memory and knowledge views render the graph canvas, select nodes/edges, open linked runs/conversations/artifacts, and list/edit/disable/merge/delete user-scoped records.
+- Knowledge search returns source-labeled memories, graph entities, artifacts, and platform snapshots without creating Saga runs.
 - Mobile and desktop layouts do not overlap.
 
 Phase 6 implementation note:
@@ -155,6 +159,7 @@ Fixtures:
 - Unsupported platform request.
 - Memory extraction output.
 - Knowledge graph entity and relation extraction output.
+- Knowledge graph canvas rendering, node selection, edge details, and filter behavior.
 - Answer-only chat response with source references.
 
 ## Manual QA Checklist

@@ -21,6 +21,10 @@ import { SagaRepository, type SagaRunRecord, type SagaStepRecord } from "./saga-
 
 type JsonRecord = Record<string, JsonValue>;
 
+export interface KnowledgeIndexer {
+  refreshUserKnowledge(userId: string, options?: { limit?: number }): Promise<unknown>;
+}
+
 export interface McpServiceUrls {
   github: string;
   linkedin: string;
@@ -46,7 +50,8 @@ export class McpWorkflowExecutor {
     private readonly urls: McpServiceUrls = mcpUrlsFromEnv(),
     private readonly connectionRepository?: ConnectionRepository,
     private readonly googleOAuthClient: GoogleOAuthClient = new GoogleOAuthClient(),
-    private readonly linkedInOAuthClient: LinkedInOAuthClient = new LinkedInOAuthClient()
+    private readonly linkedInOAuthClient: LinkedInOAuthClient = new LinkedInOAuthClient(),
+    private readonly knowledgeIndexer?: KnowledgeIndexer
   ) {}
 
   async execute(runId: string) {
@@ -665,7 +670,12 @@ export class McpWorkflowExecutor {
       error: firstStepError(run)
     });
 
-    return this.getRequiredRun(runId);
+    const finalized = await this.getRequiredRun(runId);
+    if (finalized.status === "COMPLETED") {
+      await this.indexCompletedRun(finalized);
+    }
+
+    return finalized;
   }
 
   private async getRequiredRun(runId: string) {
@@ -675,6 +685,18 @@ export class McpWorkflowExecutor {
     }
 
     return run;
+  }
+
+  private async indexCompletedRun(run: SagaRunRecord) {
+    if (!this.knowledgeIndexer) {
+      return;
+    }
+
+    try {
+      await this.knowledgeIndexer.refreshUserKnowledge(run.userId, { limit: 30 });
+    } catch (error) {
+      console.warn(`Knowledge indexing failed for completed run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 }
 

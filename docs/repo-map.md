@@ -22,7 +22,9 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 - Phase 12.6 planner source is implemented: `apps/planner` is a small LangGraph/LangChain/FastAPI service compatible with existing API contracts. It supports answer-only chat, full flagship plans, related current-platform plan subsets, and clarification state.
 - Phase 12.7 production-parity cleanup is implemented for the current chat path: the API builds planner resource context from connected-account metadata, actively synced GitHub repositories, prior runs, and artifacts; `/me/resources` exposes that context; and the web workspace uses chat plus resource selections instead of raw repo/sheet command inputs.
 - Phase 13 full-plan review and approval is implemented: chat-generated plans are previewed, approved, rejected, or cancelled through persisted API state; approved plans enqueue execution; and workers refuse unapproved chat-generated runs.
-- Later roadmap: Phase 14 chat-first UI, Phase 15 user knowledge graph plus pgvector memory, Phase 16 general current-platform execution and Q&A, Phase 17 hardening/deployment.
+- Phase 14 chat-first UI and control dashboards are implemented with server-backed dashboard read models and a modern chat/workspace layout.
+- Phase 15 user knowledge graph plus pgvector memory is implemented: Postgres stores source records, memories, embeddings, graph entities/relations, platform metric snapshots, and audit events; chat and completed runs feed the knowledge layer; the planner receives vector memory plus deterministic graph context; and the dashboard exposes a physics-based knowledge graph canvas with memory controls.
+- Later roadmap: Phase 16 general current-platform execution and Q&A, Phase 17 hardening/deployment.
 
 ## Directory Tree
 
@@ -76,6 +78,8 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   |   |   +-- SourcesPanel.tsx        (connected platform cards)
 |   |   |   |   +-- RunsPanel.tsx           (run list + draggable canvas)
 |   |   |   |   +-- ApprovalsPanel.tsx      (plan approval queue)
+|   |   |   |   +-- KnowledgePanel.tsx      (knowledge graph canvas + memory controls)
+|   |   |   |   +-- KnowledgeGraphCanvas.tsx (react-force-graph-2d renderer)
 |   |   |   |   +-- ArtifactsPanel.tsx      (platform artifact history)
 |   |   |   |   +-- ConversationsPanel.tsx  (saved conversation list)
 |   |   |   |   +-- OperationsPanel.tsx     (event log, retry timeline, payload inspector)
@@ -114,6 +118,8 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |       +-- 003_auth_identity.sql
 |   |       +-- 004_chat_planner.sql
 |   |       +-- 005_plan_review.sql
+|   |       +-- 006_knowledge_memory.sql
+|   |       +-- 007_knowledge_graph_canvas.sql
 |   +-- redis/
 +-- mcp/
 |   +-- github/
@@ -150,9 +156,11 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   |   +-- connection-repository.ts
 |   |   |   +-- database.ts
 |   |   |   +-- execution-queues.ts
+|   |   |   +-- embedding-provider.ts
 |   |   |   +-- fallback-plan.ts
 |   |   |   +-- google-oauth-client.ts
 |   |   |   +-- linkedin-oauth-client.ts
+|   |   |   +-- knowledge-repository.ts
 |   |   |   +-- mcp-workflow-executor.ts
 |   |   |   +-- mock-mcp-workflow-executor.ts
 |   |   |   +-- resource-context.ts
@@ -162,6 +170,7 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   +-- test/
 |   |       +-- connection-repository.test.ts
 |   |       +-- execution-queues.test.ts
+|   |       +-- knowledge-repository.test.ts
 |   |       +-- plan-approval.test.ts
 |   +-- shared/
 |       +-- fixtures/
@@ -207,8 +216,21 @@ GET /me/connections
 GET /me/dashboard
 GET /me/runs
 GET /me/artifacts
+GET /me/memories
+PATCH /me/memories/:memoryId
+DELETE /me/memories/:memoryId
+POST /me/memories/:memoryId/reindex
+POST /me/memories/merge
 GET /me/resources
 GET /me/resources/:platform
+GET /knowledge/search
+POST /knowledge/refresh
+GET /knowledge/graph
+GET /knowledge/entities
+GET /knowledge/entities/:entityId
+PATCH /knowledge/entities/:entityId
+DELETE /knowledge/entities/:entityId
+POST /knowledge/entities/:entityId/reindex
 GET /chat/conversations
 GET /chat/conversations/:conversationId
 POST /chat/messages
@@ -246,10 +268,12 @@ Notes:
 
 - `GET /me/resources` returns user-scoped planner resource context for connected GitHub repositories, Google Sheets, and LinkedIn publish identities when available from durable connection metadata, active GitHub repository sync, prior Saga contexts, or platform artifacts. `?refresh=true` forces a GitHub repository refresh through `mcp/github`.
 - `GET /me/resources/:platform` returns the platform slice for `github`, `google`, or `linkedin`; `GET /me/resources/github?refresh=true` forces GitHub repository sync.
-- `GET /me/dashboard` returns the Phase 14 workspace aggregate for the authenticated user: connection status, planner resources, recent Saga runs, platform artifacts, generated plans awaiting approval, conversations, and summary counts. `?refresh=true` forces GitHub repository refresh before building the aggregate.
+- `GET /me/dashboard` returns the Phase 14/15 workspace aggregate for the authenticated user: connection status, planner resources, recent Saga runs, platform artifacts, generated plans awaiting approval, conversations, recent memories, graph entities, and summary counts. `?refresh=true` forces GitHub repository refresh before building the aggregate.
 - `GET /me/runs` and `GET /me/artifacts` return user-scoped dashboard lists backed by Postgres Saga state and artifacts.
+- `GET /me/memories`, `PATCH /me/memories/:memoryId`, `DELETE /me/memories/:memoryId`, `POST /me/memories/:memoryId/reindex`, and `POST /me/memories/merge` expose user-owned memory controls.
+- `GET /knowledge/search`, `POST /knowledge/refresh`, `GET /knowledge/graph`, `GET /knowledge/entities`, `GET /knowledge/entities/:entityId`, `PATCH /knowledge/entities/:entityId`, `DELETE /knowledge/entities/:entityId`, and `POST /knowledge/entities/:entityId/reindex` expose user-owned knowledge retrieval and graph controls.
 - `GET /chat/conversations` and `GET /chat/conversations/:conversationId` return user-owned conversation history for the chat timeline.
-- `POST /chat/messages` requires an authenticated session header from the web proxy, refreshes stale GitHub repository context, persists the conversation message, builds planner context from `/me/resources`, calls `apps/planner`, stores planner audit data, and returns sourced answers or generated plans. Execution-plan intents create a Saga run with `context.planReview.required=true` and do not enqueue worker jobs.
+- `POST /chat/messages` requires an authenticated session header from the web proxy, refreshes stale GitHub repository context, persists and indexes the conversation message, builds planner context from `/me/resources`, refreshes the user knowledge graph, retrieves vector memory plus compact deterministic graph facts, calls `apps/planner`, stores planner audit data, and returns sourced answers or generated plans. Execution-plan intents create a Saga run with `context.planReview.required=true` and do not enqueue worker jobs.
 - `GET /plans/:planId` returns a user-owned generated plan, its linked Saga run, required connections, side-effecting steps, and estimated outputs for review.
 - `POST /plans/:planId/approve` persists approval for the exact generated plan version, marks the linked run as approved, patches LinkedIn publish step approval metadata when present, and enqueues `saga.control`.
 - `POST /plans/:planId/reject` and `POST /plans/:planId/cancel` persist the user decision and cancel the linked non-executing Saga run.
@@ -281,7 +305,7 @@ POST /api/auth/connect/:provider
 GET/POST/DELETE /api/cortex/*
 ```
 
-The Phase 14 web app uses Auth.js sessions, signs in through Google/GitHub/LinkedIn/email-password, connects providers through a signed `/api/auth/connect/:provider` intent before Auth.js OAuth, and proxies authenticated product API calls through `/api/cortex/*`. Product OAuth provider env vars are loaded by `apps/web`; the direct API OAuth endpoints above are transitional smoke-test surfaces. The workspace is chat-first and also renders server-backed dashboards from `GET /me/dashboard` for connected platform insights, approval queue, recent runs, artifact history, and conversation history. It sends chat messages to `POST /chat/messages`, force-refreshes GitHub resources when the authenticated workspace loads or GitHub connects, lets the user choose known GitHub/Google resources when available, accepts a Google spreadsheet file name and worksheet tab for new write targets, reviews generated plans through `GET /plans/:planId`, approves/rejects/cancels plans through the Phase 13 plan endpoints, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, manually retries eligible steps, and approves a blocked LinkedIn publish step when needed. The raw repo owner/name and Google Sheet ID command panel has been removed from the primary product UI.
+The Phase 14/15 web app uses Auth.js sessions, signs in through Google/GitHub/LinkedIn/email-password, connects providers through a signed `/api/auth/connect/:provider` intent before Auth.js OAuth, and proxies authenticated product API calls through `/api/cortex/*`. Product OAuth provider env vars are loaded by `apps/web`; the direct API OAuth endpoints above are transitional smoke-test surfaces. The workspace is chat-first and also renders server-backed dashboards from `GET /me/dashboard` for connected platform insights, approval queue, recent runs, artifact history, conversation history, memories, and graph entities. It sends chat messages to `POST /chat/messages`, force-refreshes GitHub resources when the authenticated workspace loads or GitHub connects, lets the user choose known GitHub/Google resources when available, accepts a Google spreadsheet file name and worksheet tab for new write targets, reviews generated plans through `GET /plans/:planId`, approves/rejects/cancels plans through the Phase 13 plan endpoints, opens `GET /runs/:runId/events`, polls `GET /runs/:runId`, manually retries eligible steps, approves a blocked LinkedIn publish step when needed, and exposes a `react-force-graph-2d` Knowledge canvas backed by `GET /knowledge/graph` with node/edge details and memory edit/disable/delete/merge/re-index controls. The raw repo owner/name and Google Sheet ID command panel has been removed from the primary product UI.
 
 ### `apps/worker` on port `4100`
 
@@ -351,7 +375,7 @@ Upcoming product endpoints are tracked in `docs/api-contracts.md` under planned 
 
 ## Database Tables
 
-Created by `infra/postgres/migrations/001_saga_state.sql`, `infra/postgres/migrations/002_user_connections.sql`, `infra/postgres/migrations/003_auth_identity.sql`, `infra/postgres/migrations/004_chat_planner.sql`, and `infra/postgres/migrations/005_plan_review.sql`:
+Created by `infra/postgres/migrations/001_saga_state.sql`, `infra/postgres/migrations/002_user_connections.sql`, `infra/postgres/migrations/003_auth_identity.sql`, `infra/postgres/migrations/004_chat_planner.sql`, `infra/postgres/migrations/005_plan_review.sql`, `infra/postgres/migrations/006_knowledge_memory.sql`, and `infra/postgres/migrations/007_knowledge_graph_canvas.sql`:
 
 ```text
 schema_migrations
@@ -370,6 +394,13 @@ chat_conversations
 chat_messages
 generated_plans
 planner_audit_records
+knowledge_source_records
+user_memories
+memory_embeddings
+memory_audit_events
+knowledge_entities
+knowledge_relations
+platform_metric_snapshots
 ```
 
 Meaning:
@@ -389,6 +420,13 @@ Meaning:
 - `chat_messages`: persisted user, assistant, and system chat messages.
 - `generated_plans`: planner-generated execution plans with review status, exact version, approval/rejection/cancellation metadata, and linked Saga run.
 - `planner_audit_records`: prompt hash, provider/model metadata, status, and rejection/source metadata for planner calls.
+- `knowledge_source_records`: normalized user-owned source text from conversation messages, chat conversations, runs, steps, artifacts, snapshots, corrections, and resource context.
+- `user_memories`: extracted user memories with inspect/edit/disable/delete/merge lifecycle state.
+- `memory_embeddings`: pgvector embeddings for source records, memories, graph entities, and platform snapshots.
+- `memory_audit_events`: audit trail for source indexing, extraction, edits, re-indexing, retrieval, and embedding failures.
+- `knowledge_entities`: user-scoped graph nodes for chat conversations, repositories, connected resources, tools, commits, LinkedIn posts, Google rows, Saga runs, artifacts, memories, preferences, snapshots, and milestones.
+- `knowledge_relations`: user-scoped graph edges between extracted entities, including human-readable operational context in `payload`.
+- `platform_metric_snapshots`: source-labeled read-only metric snapshots from connected-platform artifacts and future refreshes.
 
 ## Root Scripts
 
@@ -468,6 +506,20 @@ Plan review and approval:
 - `apps/api/src/main.ts`
 - `apps/web/app/page.tsx`
 - `apps/web/app/globals.css`
+
+Knowledge graph and memory:
+
+- `infra/postgres/migrations/006_knowledge_memory.sql`
+- `infra/postgres/migrations/007_knowledge_graph_canvas.sql`
+- `packages/orchestrator/src/knowledge-repository.ts`
+- `packages/orchestrator/src/embedding-provider.ts`
+- `packages/orchestrator/test/knowledge-repository.test.ts`
+- `apps/api/src/main.ts`
+- `apps/worker/src/main.ts`
+- `apps/web/components/dashboard/KnowledgePanel.tsx`
+- `apps/web/components/dashboard/KnowledgeGraphCanvas.tsx`
+- `apps/web/components/WorkspaceProvider.tsx`
+- `apps/web/lib/types.ts`
 
 User connections and GitHub OAuth:
 

@@ -718,3 +718,58 @@ Consequences:
 - `apps/web` can render a modern chat-first workspace while preserving live Saga graph, event log, retry timeline, and payload inspector panels.
 - Dashboard state remains user-scoped through Auth.js session proxy headers and Postgres-backed repositories.
 - New dashboard panels update after chat planning, approvals, retries, connection changes, and artifact-producing execution without requiring a browser-only cache to be authoritative.
+
+## 2026-07-09: Store User Knowledge in Postgres With pgvector
+
+Decision:
+
+Phase 15 stores user knowledge in Postgres using pgvector for semantic retrieval. The durable model separates source records, extracted memories, embeddings, audit events, graph entities, graph relations, and platform metric snapshots. The API and worker use the same `KnowledgeRepository`; the API indexes chat turns and retrieves knowledge before planner calls, while the worker triggers a non-blocking knowledge refresh after completed runs.
+
+Embeddings are generated through LangChain JS `OpenAIEmbeddings` when configured. Product runtime does not generate fake embeddings. If the embedding provider is unavailable, source records, memories, and graph records are still stored durably and retrieval falls back to recent records.
+
+Reason:
+
+Chat answers and future planning need user-scoped context from prior workflows, artifacts, conversations, platform snapshots, and user corrections. Keeping this in Postgres preserves the product source-of-truth rule, keeps Redis/BullMQ out of durable knowledge state, and lets users inspect or correct what the system remembers.
+
+Consequences:
+
+- Local Postgres must use a pgvector-capable image.
+- Memory and graph records are isolated by `user_id`.
+- Planner requests can include retrieved memory/graph context, but side-effecting plans still require full approval.
+
+## 2026-07-09: Use the Deterministic Knowledge Graph for Chat Retrieval and Canvas Inspection
+
+Decision:
+
+The Phase 15 graph is an operational graph stored in `knowledge_entities` and `knowledge_relations`, not a separate UI-only projection. Chat conversations, Saga runs, per-run tools, connected resources, artifacts, memories, milestones, and platform entities are indexed as graph nodes. Relations carry human-readable `description` and `contextSummary` payload fields so both chat retrieval and the UI can use edge context directly.
+
+Rationale:
+
+The user needs to inspect what the system knows and have future chat turns reuse that same deterministic context after the latest index. Keeping the graph in the durable knowledge tables preserves user isolation, lifecycle controls, auditability, and Postgres as the source of truth.
+
+Consequences:
+
+- `GET /knowledge/graph` returns bounded active graph data for the UI.
+- `POST /chat/messages` refreshes knowledge and retrieves compact graph facts in addition to vector memory and resource context.
+- `KNOWLEDGE_GRAPH_CONTEXT_LIMIT` caps graph facts separately from vector memory context.
+- The web Knowledge panel uses `react-force-graph-2d` for a physics-based 2D graph canvas. The first implementation intentionally avoids 3D/WebGL to keep rendering and interaction simpler.
+- Side-effecting plan approval and worker execution rules remain unchanged.
+
+## 2026-07-09: Keep Read-Only Connected-Platform Questions Out of Approval Runs
+
+Decision:
+
+Chat questions that only inspect or summarize connected-platform context are answer-only. The API may refresh read-only GitHub context through the user's connected account and pass it as sourced planner knowledge. If the planner still proposes a plan containing only read-only GitHub/system steps, the API converts it into a sourced answer instead of creating a Saga run.
+
+Rationale:
+
+Approval is for external side effects, not for reading connected data. Users should be able to ask about repositories, previous work, commits, runs, memories, and artifacts without approving a workflow run. Publishing to LinkedIn and writing/upserting/logging to Google Sheets still require approval.
+
+Consequences:
+
+- Read-only GitHub questions can call the GitHub MCP read endpoint with the user's connected token.
+- Only requests with write/publish/log/update intent become approval-gated generated plans.
+- Read-only fallback answers include sources and preserve planner audit metadata in the assistant message payload.
+- User-disabled or deleted memories/entities must not be silently reactivated by later indexing.
+- Embedding failures are audited/logged and must not roll back successful Saga completion.
+- The TypeScript runtime depends on `@langchain/openai` for OpenAI embedding generation instead of maintaining a local HTTP client.

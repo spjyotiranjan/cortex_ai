@@ -462,7 +462,7 @@ def test_pending_request_can_resume_after_resource_selection() -> None:
     assert second_payload["knownContext"]["pendingRequest"]["message"].startswith("Summarize my GitHub progress")
 
 
-def test_github_summary_variant_does_not_require_google_or_linkedin() -> None:
+def test_github_summary_variant_is_answer_not_approval_plan() -> None:
     context = {
         "resources": {
             "github": {
@@ -481,13 +481,10 @@ def test_github_summary_variant_does_not_require_google_or_linkedin() -> None:
         planner_with(
             [
                 {
-                    "intent": "execution_plan",
+                    "intent": "answer",
                     "confidence": 0.86,
-                    "parameters": {"milestone": "Planner reliability cleanup"},
-                    "toolActions": [
-                        {"platform": "github", "action": "get_recent_commits"},
-                        {"platform": "system", "action": "generate_milestone_summary"},
-                    ],
+                    "answer": "The repository shows recent planner reliability cleanup progress.",
+                    "sourceIds": ["github_recent_commits:test"],
                 }
             ]
         )
@@ -499,15 +496,23 @@ def test_github_summary_variant_does_not_require_google_or_linkedin() -> None:
             conversationId="conv_summary_variant",
             message="Summarize my GitHub progress.",
             context=context,
+            knowledge=[
+                {
+                    "type": "artifact",
+                    "id": "github_recent_commits:test",
+                    "platform": "github",
+                    "title": "GitHub recent commits: example/cortex-ai",
+                    "text": "Recent commits include planner reliability cleanup.",
+                    "payload": {},
+                }
+            ],
         )
     )
 
-    assert response.intent == "execution_plan"
-    assert response.plan is not None
-    assert [(step.id, step.platform, step.action) for step in response.plan.steps] == [
-        ("fetch_github_context", "github", "get_recent_commits"),
-        ("generate_summary", "system", "generate_milestone_summary"),
-    ]
+    assert response.intent == "answer"
+    assert response.answer is not None
+    assert response.plan is None
+    assert response.answer.sources[0].id == "github_recent_commits:test"
 
 
 def test_linkedin_variant_does_not_require_google_sheet_context() -> None:

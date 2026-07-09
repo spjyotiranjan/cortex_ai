@@ -28,6 +28,14 @@ import type {
   ConversationSummaryView,
   ConnectionsResponse,
   ChatConversationResponse,
+  UserMemoryView,
+  KnowledgeEntityView,
+  KnowledgeSearchResultView,
+  KnowledgeSearchResponse,
+  KnowledgeRefreshResponse,
+  KnowledgeGraphEdgeView,
+  KnowledgeGraphNodeView,
+  KnowledgeGraphResponse,
 } from "../lib/types";
 import {
   requestJson,
@@ -146,6 +154,25 @@ export interface WorkspaceContextValue {
   approvalQueue: GeneratedPlanView[];
   artifactHistory: UserArtifactView[];
   conversations: ConversationSummaryView[];
+  memories: UserMemoryView[];
+  knowledgeEntities: KnowledgeEntityView[];
+  knowledgeSearchResults: KnowledgeSearchResultView[];
+  knowledgeGraph: KnowledgeGraphResponse | null;
+  selectedKnowledgeNode: KnowledgeGraphNodeView | null;
+  selectedKnowledgeEdge: KnowledgeGraphEdgeView | null;
+  isKnowledgeRefreshing: boolean;
+  refreshKnowledge: () => Promise<KnowledgeRefreshResponse>;
+  searchKnowledge: (query: string) => Promise<void>;
+  loadKnowledgeGraph: (options?: { query?: string; limit?: number }) => Promise<KnowledgeGraphResponse>;
+  selectKnowledgeNode: (node: KnowledgeGraphNodeView | null) => void;
+  selectKnowledgeEdge: (edge: KnowledgeGraphEdgeView | null) => void;
+  updateMemory: (memoryId: string, patch: Partial<Pick<UserMemoryView, "content" | "summary" | "category" | "status">>) => Promise<void>;
+  deleteMemory: (memoryId: string) => Promise<void>;
+  reindexMemory: (memoryId: string) => Promise<void>;
+  mergeMemories: (memoryIds: string[], content?: string) => Promise<void>;
+  updateKnowledgeEntity: (entityId: string, patch: Partial<Pick<KnowledgeEntityView, "summary" | "status">>) => Promise<void>;
+  deleteKnowledgeEntity: (entityId: string) => Promise<void>;
+  reindexKnowledgeEntity: (entityId: string) => Promise<void>;
   connectedPlatformCount: number;
   activeRunCount: number;
   canvasSteps: SagaRunView["steps"];
@@ -183,6 +210,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [resourceRefreshError, setResourceRefreshError] = useState<string | null>(null);
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [isDashboardRefreshing, setIsDashboardRefreshing] = useState(false);
+  const [knowledgeSearchResults, setKnowledgeSearchResults] = useState<KnowledgeSearchResultView[]>([]);
+  const [knowledgeGraph, setKnowledgeGraph] = useState<KnowledgeGraphResponse | null>(null);
+  const [selectedKnowledgeNode, setSelectedKnowledgeNode] = useState<KnowledgeGraphNodeView | null>(null);
+  const [selectedKnowledgeEdge, setSelectedKnowledgeEdge] = useState<KnowledgeGraphEdgeView | null>(null);
+  const [isKnowledgeRefreshing, setIsKnowledgeRefreshing] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
   const [run, setRun] = useState<SagaRunView | null>(null);
   const [events, setEvents] = useState<SagaEvent[]>([]);
@@ -380,6 +412,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const approvalQueue = dashboard?.approvalQueue ?? [];
   const artifactHistory = dashboard?.artifacts ?? [];
   const conversations = dashboard?.conversations ?? [];
+  const memories = dashboard?.knowledge.memories ?? [];
+  const knowledgeEntities = dashboard?.knowledge.entities ?? [];
   const connectedPlatformCount =
     dashboardSummary?.connectedPlatforms ??
     new Set(connections.filter((c) => c.status === "connected").map((c) => c.platform)).size;
@@ -463,6 +497,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         await refreshPlan(response.planId);
       }
       await refreshDashboard().catch(() => undefined);
+      await loadKnowledgeGraph().catch(() => undefined);
     } catch (error) {
       setErrorMessage(messageForError(error));
     } finally {
@@ -632,6 +667,168 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     await refreshRun(artifact.runId).catch(() => undefined);
   }
 
+  async function refreshKnowledge() {
+    setIsKnowledgeRefreshing(true);
+    setErrorMessage(null);
+    try {
+      const response = await requestJson<KnowledgeRefreshResponse>("/knowledge/refresh", {
+        method: "POST",
+        body: JSON.stringify({})
+      });
+      await refreshDashboard().catch(() => undefined);
+      await loadKnowledgeGraph().catch(() => undefined);
+      return response;
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+      throw error;
+    } finally {
+      setIsKnowledgeRefreshing(false);
+    }
+  }
+
+  async function searchKnowledge(query: string) {
+    setErrorMessage(null);
+    try {
+      const response = await requestJson<KnowledgeSearchResponse>(
+        `/knowledge/search?query=${encodeURIComponent(query)}&limit=20`
+      );
+      setKnowledgeSearchResults(response.results);
+      await loadKnowledgeGraph({ query, limit: 150 });
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+    }
+  }
+
+  async function loadKnowledgeGraph(options: { query?: string; limit?: number } = {}) {
+    setErrorMessage(null);
+    const params = new URLSearchParams();
+    params.set("limit", String(options.limit ?? 150));
+    params.set("status", "active");
+    if (options.query?.trim()) {
+      params.set("query", options.query.trim());
+    }
+
+    try {
+      const response = await requestJson<KnowledgeGraphResponse>(`/knowledge/graph?${params.toString()}`);
+      setKnowledgeGraph(response);
+      setSelectedKnowledgeNode((current) =>
+        current && response.nodes.some((node) => node.id === current.id) ? current : response.nodes[0] ?? null
+      );
+      setSelectedKnowledgeEdge((current) =>
+        current && response.edges.some((edge) => edge.id === current.id) ? current : null
+      );
+      return response;
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+      throw error;
+    }
+  }
+
+  function selectKnowledgeNode(node: KnowledgeGraphNodeView | null) {
+    setSelectedKnowledgeNode(node);
+    if (node) {
+      setSelectedKnowledgeEdge(null);
+    }
+  }
+
+  function selectKnowledgeEdge(edge: KnowledgeGraphEdgeView | null) {
+    setSelectedKnowledgeEdge(edge);
+    if (edge) {
+      setSelectedKnowledgeNode(null);
+    }
+  }
+
+  async function updateMemory(
+    memoryId: string,
+    patch: Partial<Pick<UserMemoryView, "content" | "summary" | "category" | "status">>
+  ) {
+    setErrorMessage(null);
+    try {
+      await requestJson(`/me/memories/${encodeURIComponent(memoryId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      await refreshDashboard().catch(() => undefined);
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+    }
+  }
+
+  async function deleteMemory(memoryId: string) {
+    setErrorMessage(null);
+    try {
+      await requestJson(`/me/memories/${encodeURIComponent(memoryId)}`, { method: "DELETE" });
+      await refreshDashboard().catch(() => undefined);
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+    }
+  }
+
+  async function reindexMemory(memoryId: string) {
+    setErrorMessage(null);
+    try {
+      await requestJson(`/me/memories/${encodeURIComponent(memoryId)}/reindex`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      await refreshDashboard().catch(() => undefined);
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+    }
+  }
+
+  async function mergeMemories(memoryIds: string[], content?: string) {
+    setErrorMessage(null);
+    try {
+      await requestJson("/me/memories/merge", {
+        method: "POST",
+        body: JSON.stringify({ memoryIds, content }),
+      });
+      await refreshDashboard().catch(() => undefined);
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+    }
+  }
+
+  async function updateKnowledgeEntity(
+    entityId: string,
+    patch: Partial<Pick<KnowledgeEntityView, "summary" | "status">>
+  ) {
+    setErrorMessage(null);
+    try {
+      await requestJson(`/knowledge/entities/${encodeURIComponent(entityId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      await refreshDashboard().catch(() => undefined);
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+    }
+  }
+
+  async function deleteKnowledgeEntity(entityId: string) {
+    setErrorMessage(null);
+    try {
+      await requestJson(`/knowledge/entities/${encodeURIComponent(entityId)}`, { method: "DELETE" });
+      await refreshDashboard().catch(() => undefined);
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+    }
+  }
+
+  async function reindexKnowledgeEntity(entityId: string) {
+    setErrorMessage(null);
+    try {
+      await requestJson(`/knowledge/entities/${encodeURIComponent(entityId)}/reindex`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      await refreshDashboard().catch(() => undefined);
+    } catch (error) {
+      setErrorMessage(messageForError(error));
+    }
+  }
+
   function dragCanvasNode(stepId: string, event: PointerEvent<HTMLButtonElement>) {
     if (event.buttons !== 1) return;
     const bounds = event.currentTarget.parentElement?.getBoundingClientRect();
@@ -671,6 +868,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     runStatusTone, eventRows, retryTimeline, selectedPayload,
     githubConnection, googleConnection, linkedInConnection, configuredOAuthProviders,
     githubResourceSync, dashboardSummary, dashboardRuns, approvalQueue, artifactHistory, conversations,
+    memories, knowledgeEntities, knowledgeSearchResults,
+    knowledgeGraph, selectedKnowledgeNode, selectedKnowledgeEdge,
+    isKnowledgeRefreshing,
+    refreshKnowledge, searchKnowledge, loadKnowledgeGraph, selectKnowledgeNode, selectKnowledgeEdge,
+    updateMemory, deleteMemory, reindexMemory, mergeMemories,
+    updateKnowledgeEntity, deleteKnowledgeEntity, reindexKnowledgeEntity,
     connectedPlatformCount, activeRunCount, canvasSteps, canvasWidth, canvasHeight, canvasEdges,
   };
 

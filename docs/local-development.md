@@ -9,6 +9,7 @@ Expected tools:
 - Docker Desktop.
 - Postgres client tools, optional but useful.
 - Redis CLI, optional but useful.
+- A pgvector-capable local Postgres container. The project Docker Compose file uses `pgvector/pgvector:pg16`.
 
 Phase 1 expects:
 
@@ -97,6 +98,8 @@ Start all services in one terminal:
 ```bash
 npm run dev
 ```
+
+If an older local Postgres container was created from the plain `postgres:16-alpine` image, recreate the container with the current Compose image before applying Phase 15 migrations. Keep or back up the Docker volume according to whether you need the old local data.
 
 Then verify health checks from another terminal:
 
@@ -744,6 +747,28 @@ POST http://localhost:5000/plan
 POST http://localhost:5000/answer
 ```
 
+## Phase 15 Knowledge Memory
+
+After Postgres is running on the pgvector image and migrations are applied, normal chat and completed runs feed the knowledge layer automatically.
+
+Useful authenticated product endpoints through the web proxy:
+
+```http
+POST /api/cortex/knowledge/refresh
+GET  /api/cortex/knowledge/search?query=what%20did%20I%20ship%20last%20time
+GET  /api/cortex/knowledge/graph?limit=150&status=active
+GET  /api/cortex/me/memories
+GET  /api/cortex/knowledge/entities
+```
+
+Expected behavior:
+
+- Chat user turns are stored as source records and conservative memory candidates.
+- Chat conversations, completed and active runs, Saga steps/tools, connected resources, memories, platform artifacts, and milestones are indexed into source records, graph entities, relations, and platform metric snapshots.
+- If `OPENAI_API_KEY` is available to `apps/api` and `apps/worker`, LangChain OpenAI embeddings are stored in `memory_embeddings` and search can use pgvector similarity.
+- If embeddings are not configured, durable memory/graph indexing still works and retrieval falls back to recent records plus deterministic graph facts. No fake embeddings are generated.
+- The Knowledge dashboard tab renders a `react-force-graph-2d` canvas and lets a user search, inspect, edit, disable, delete, merge, and re-index memories and graph entities.
+
 ## Planned Phase 10+ Environment Categories
 
 Auth.js:
@@ -800,14 +825,14 @@ PLANNER_LOG_LEVEL=INFO
 Embeddings for Phase 15 memory:
 
 ```text
-OPENAI_EMBEDDING_MODEL=<embedding_model>
-```
-
-Memory:
-
-```text
-PGVECTOR_ENABLED=true
-MEMORY_EXTRACTION_ENABLED=true
+OPENAI_API_KEY=<openai_api_key_visible_to_api_and_worker>
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_EMBEDDING_MODEL=text-embedding-3-small
+OPENAI_EMBEDDING_DIMENSIONS=1536
+OPENAI_EMBEDDING_TIMEOUT_SECONDS=20
+KNOWLEDGE_CONTEXT_LIMIT=16
+KNOWLEDGE_GRAPH_CONTEXT_LIMIT=24
+KNOWLEDGE_REFRESH_LIMIT=40
 ```
 
 Keep concrete values in `.env.local` files and do not commit secrets.

@@ -71,14 +71,24 @@ GET /me/runs
 GET /me/artifacts
 GET /me/resources
 GET /me/resources/:platform
-```
-
-Planned user-scoped endpoints:
-
-```http
 GET /me/memories
 PATCH /me/memories/:memoryId
 DELETE /me/memories/:memoryId
+POST /me/memories/:memoryId/reindex
+POST /me/memories/merge
+```
+
+Implemented Phase 15 knowledge endpoints:
+
+```http
+GET /knowledge/search
+GET /knowledge/graph
+GET /knowledge/entities
+GET /knowledge/entities/:entityId
+PATCH /knowledge/entities/:entityId
+DELETE /knowledge/entities/:entityId
+POST /knowledge/entities/:entityId/reindex
+POST /knowledge/refresh
 ```
 
 Implemented chat endpoints:
@@ -98,13 +108,9 @@ POST /plans/:planId/reject
 POST /plans/:planId/cancel
 ```
 
-Planned Phase 15+ planning and knowledge endpoints:
+Planned Phase 16+ planning endpoints:
 
 ```http
-GET /knowledge/search
-GET /knowledge/entities
-GET /knowledge/entities/:entityId
-POST /knowledge/refresh
 POST /plans/:planId/replan
 ```
 
@@ -117,15 +123,15 @@ Contract rules:
 - Product Google, GitHub, and LinkedIn sign-in/connection uses Auth.js callbacks on `apps/web` at `/api/auth/callback/<provider>`.
 - `apps/api` accepts legacy explicit `userId` only for transitional direct API smoke tests where no signed session header is present.
 - `POST /chat/messages` creates a conversation message and classifies it as `answer`, `execution_plan`, `clarification`, or `unsupported`.
-- Phase 12 answer intents retrieve from persisted prior runs and platform artifacts, then return sourced answers without enqueueing side-effecting jobs. User memories, knowledge graph records, and read-only platform snapshots are added in later phases.
+- Answer intents retrieve from persisted prior runs, platform artifacts, user memories, knowledge graph entities, source records, platform metric snapshots, and authenticated read-only connected-platform context, then return sourced answers without enqueueing side-effecting jobs.
 - The API builds planner resource context from connected account metadata, stored platform resource catalogs, user defaults, prior Saga runs, and platform artifacts so users do not manually type raw repo owners, repo names, LinkedIn author URNs, or Google spreadsheet IDs in normal product flows.
-- Plan intents ask the planner for a structured plan when the message requests action.
+- Plan intents ask the planner for a structured plan when the message requests action. Read-only GitHub/context questions must stay answer-only unless the user also asks for a write, publish, log, or update action.
 - Generated plans are persisted and linked to a Saga run in `READY` state with `context.planReview.required=true`.
 - No side-effecting external platform step is enqueued from `POST /chat/messages`.
 - Phase 13 plan approval is required before chat-generated runs can be queued. Approval references the exact persisted generated plan version.
 - Read-only knowledge refreshes are authenticated, audited, source-labeled, and do not create Saga execution runs unless the user asks for an action workflow.
-- Memory APIs expose automatically extracted memories so users can inspect, edit, disable, or delete them.
-- Knowledge APIs expose user-scoped graph entities, relations, source records, platform snapshots, and semantic search results.
+- Memory APIs expose automatically extracted memories so users can inspect, edit, disable, delete, merge, or re-index them.
+- Knowledge APIs expose user-scoped graph entities, relations, source records, platform snapshots, and semantic search results. Entity controls preserve disabled/deleted user state across later automatic refreshes.
 - Current-platform tool coverage is limited to GitHub, LinkedIn, and Google Sheets until later expansion phases.
 
 Implemented `POST /chat/messages` response shape:
@@ -361,6 +367,142 @@ GET /chat/conversations/:conversationId
 - `conversations`: recent chat conversations.
 
 Use `GET /me/dashboard?refresh=true` to force GitHub repository refresh before the aggregate is built. `GET /me/runs` and `GET /me/artifacts` expose the same user-scoped read models separately. Chat conversation endpoints return only conversations owned by the authenticated user and are used to restore the chat timeline.
+
+### Phase 15 Memory and Knowledge
+
+```http
+GET /me/memories?status=active&limit=50
+PATCH /me/memories/:memoryId
+DELETE /me/memories/:memoryId
+POST /me/memories/:memoryId/reindex
+POST /me/memories/merge
+GET /knowledge/search?query=<text>&limit=20
+GET /knowledge/graph?limit=150&query=<text>&status=active
+POST /knowledge/refresh
+GET /knowledge/entities?status=active&limit=50
+GET /knowledge/entities/:entityId
+PATCH /knowledge/entities/:entityId
+DELETE /knowledge/entities/:entityId
+POST /knowledge/entities/:entityId/reindex
+```
+
+Memory patch request:
+
+```json
+{
+  "content": "Prefer concise LinkedIn updates for CORTEX AI milestones.",
+  "summary": "Concise LinkedIn milestone updates",
+  "category": "preference",
+  "status": "active"
+}
+```
+
+Memory merge request:
+
+```json
+{
+  "memoryIds": ["mem_1", "mem_2"],
+  "content": "Optional corrected merged memory text."
+}
+```
+
+Knowledge refresh request:
+
+```json
+{
+  "limit": 40
+}
+```
+
+Search response:
+
+```json
+{
+  "userId": "user_123",
+  "query": "What did I ship last time?",
+  "results": [
+    {
+      "type": "memory",
+      "id": "mem_123",
+      "title": "Completed authentication milestone",
+      "freshness": "2026-07-09T00:00:00.000Z",
+      "text": "Completed workflow: Summarize authentication progress.",
+      "payload": {
+        "category": "milestone"
+      },
+      "score": 0.83
+    }
+  ]
+}
+```
+
+Knowledge graph response:
+
+```json
+{
+  "userId": "user_123",
+  "generatedAt": "2026-07-09T00:00:00.000Z",
+  "nodes": [
+    {
+      "id": "ent_run_1",
+      "entityId": "ent_run_1",
+      "type": "run",
+      "label": "run_1",
+      "summary": "Run run_1: summarize authentication progress.",
+      "description": "Run run_1: summarize authentication progress.",
+      "platform": "system",
+      "status": "active",
+      "sourceRecordId": "src_run_1",
+      "sourceType": "saga_run",
+      "sourceId": "run_1",
+      "payload": {
+        "runId": "run_1",
+        "status": "COMPLETED"
+      },
+      "runId": "run_1",
+      "updatedAt": "2026-07-09T00:00:00.000Z",
+      "confidence": 1
+    }
+  ],
+  "edges": [
+    {
+      "id": "rel_1",
+      "source": "ent_conversation_1",
+      "target": "ent_run_1",
+      "type": "created_run",
+      "label": "created run",
+      "description": "Conversation created workflow run run_1.",
+      "contextSummary": "Conversation generated run run_1 from the user's request.",
+      "status": "active",
+      "confidence": 0.96,
+      "sourceRecordId": "src_conversation_1",
+      "payload": {
+        "operation": "chat_generated_execution_plan",
+        "conversationId": "chat_1",
+        "runId": "run_1",
+        "planId": "plan_1"
+      }
+    }
+  ],
+  "stats": {
+    "nodes": 1,
+    "edges": 1,
+    "byType": {
+      "run": 1
+    }
+  }
+}
+```
+
+Rules:
+
+- All memory and knowledge endpoints require the Auth.js session proxy header.
+- User memories, graph entities, relations, source records, platform snapshots, and embeddings are isolated by `user_id`.
+- `POST /chat/messages` indexes the user and assistant conversation turns, refreshes connected resources and knowledge, retrieves vector memory plus compact deterministic graph facts for the planner, and still does not enqueue side-effecting workers for answer-only chat.
+- Completed worker runs trigger a non-blocking knowledge refresh after Saga finalization.
+- Embeddings use the configured LangChain OpenAI embeddings provider. If no provider key is available, source records and memories are still stored durably and retrieval falls back to recent records; no fake embeddings are generated.
+- Disabling or deleting a memory or graph entity is preserved across later automatic indexing.
+- `GET /knowledge/graph` returns active user-owned nodes and one-hop expanded relations by default; `limit` is bounded and chat retrieval uses a separate `KNOWLEDGE_GRAPH_CONTEXT_LIMIT` cap instead of sending the full graph to the planner.
 
 ### Create Command
 
