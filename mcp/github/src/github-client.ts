@@ -10,11 +10,16 @@ import {
   type GitHubRepositoryMetadata,
   type JsonValue
 } from "@cortex/shared";
+import { StreamableHttpMcpClient, UpstreamMcpError } from "./mcp-client";
 
 type GitHubIntegrationMode = "mock" | "real";
+type GitHubMcpProvider = "rest" | "official";
 
 interface GitHubServiceConfig {
   mode: GitHubIntegrationMode;
+  mcpProvider?: GitHubMcpProvider;
+  mcpEndpoint?: string;
+  mcpCommitTool?: string;
   token?: string;
   apiBaseUrl: string;
   apiVersion: string;
@@ -69,6 +74,7 @@ export interface GitHubRequestCredential {
 
 const DEFAULT_GITHUB_API_BASE_URL = "https://api.github.com";
 const DEFAULT_GITHUB_API_VERSION = "2022-11-28";
+const DEFAULT_GITHUB_MCP_ENDPOINT = "https://api.githubcopilot.com/mcp/";
 const DEFAULT_COMMIT_LIMIT = 5;
 const DEFAULT_REPOSITORY_LIST_LIMIT = 100;
 const MAX_REPOSITORY_LIST_LIMIT = 500;
@@ -88,7 +94,7 @@ export class GitHubRecentCommitsService {
   constructor(private readonly config: GitHubServiceConfig = githubServiceConfigFromEnv()) {}
 
   async getRecentCommits(input: GitHubRecentCommitsRequest, credential: GitHubRequestCredential = {}) {
-    const cacheKey = githubCacheKey(input, this.config.mode, credential.credentialCacheKey);
+    const cacheKey = githubCacheKey(input, this.config.mode, this.config.mcpProvider ?? "rest", credential.credentialCacheKey);
     const cached = this.cache.get(cacheKey);
     if (cached) {
       return cached;
@@ -156,6 +162,10 @@ export class GitHubRecentCommitsService {
     cacheKey: string,
     accessToken?: string
   ): Promise<GitHubRecentCommitsResponse> {
+    if ((this.config.mcpProvider ?? "rest") === "official") {
+      return this.fetchOfficialMcpRecentCommits(input, cacheKey, accessToken);
+    }
+
     const owner = encodeURIComponent(input.repoOwner);
     const repo = encodeURIComponent(input.repoName);
     const repositoryResponse = await this.fetchGitHubJson<GitHubRepositoryApiResponse>(
@@ -198,6 +208,95 @@ export class GitHubRecentCommitsService {
       rateLimit: rateLimitFromHeaders(commitsResponse.headers),
       source: "github",
       summaryHints: buildRealSummaryHints(repository.metadata, commits)
+    };
+  }
+
+  private async fetchOfficialMcpRecentCommits(
+    input: GitHubRecentCommitsRequest,
+    cacheKey: string,
+    accessToken?: string
+  ): Promise<GitHubRecentCommitsResponse> {
+    const token = accessToken ?? this.config.token;
+    if (!token) {
+      throw new GitHubToolError(
+        {
+          code: "GITHUB_AUTH_REQUIRED",
+          failureMode: "auth_required",
+          message: "A connected GitHub account is required to call the upstream GitHub MCP server.",
+          raw: {}
+        },
+        401
+      );
+    }
+
+    let payload: unknown;
+    try {
+      const client = new StreamableHttpMcpClient(
+        this.config.mcpEndpoint ?? DEFAULT_GITHUB_MCP_ENDPOINT,
+        token
+      );
+      const args: Record<string, JsonValue> = {
+        owner: input.repoOwner,
+        repo: input.repoName,
+        sha: input.branch,
+        page: 1,
+        perPage: this.config.commitLimit
+      };
+      if (input.since) {
+        args.since = input.since;
+      }
+      payload = await client.callTool(this.config.mcpCommitTool ?? "list_commits", args);
+    } catch (error) {
+      if (error instanceof UpstreamMcpError) {
+        throw new GitHubToolError(
+          {
+            code: "GITHUB_UPSTREAM_MCP_ERROR",
+            failureMode: "retryable",
+            message: error.message,
+            raw: error.raw
+          },
+          503
+        );
+      }
+
+      throw error;
+    }
+
+    const commits = officialMcpCommits(payload, input);
+    if (commits.length === 0) {
+      throw new GitHubToolError(
+        {
+          code: "GITHUB_NO_COMMITS_FOUND",
+          failureMode: "validation_failed",
+          message: `No commits found for ${input.repoOwner}/${input.repoName} on branch ${input.branch}.`,
+          raw: { repoOwner: input.repoOwner, repoName: input.repoName, branch: input.branch, since: input.since ?? null }
+        },
+        404
+      );
+    }
+
+    const repoUrl = `https://github.com/${input.repoOwner}/${input.repoName}`;
+    const repository: GitHubRepositoryMetadata = {
+      fullName: `${input.repoOwner}/${input.repoName}`,
+      defaultBranch: input.branch,
+      description: null,
+      private: false,
+      visibility: "unknown",
+      stargazersCount: 0,
+      forksCount: 0,
+      openIssuesCount: 0,
+      pushedAt: commits[0]?.authoredAt ?? null,
+      homepageUrl: null
+    };
+
+    return {
+      repoUrl,
+      branch: input.branch,
+      cacheKey,
+      commits,
+      repository,
+      source: "github",
+      summaryHints: buildRealSummaryHints(repository, commits)
     };
   }
 
@@ -303,6 +402,9 @@ export function githubServiceConfigFromEnv(env: NodeJS.ProcessEnv = process.env)
   const mode = env.GITHUB_INTEGRATION_MODE === "mock" ? "mock" : "real";
   return {
     mode,
+    mcpProvider: env.GITHUB_MCP_PROVIDER === "official" ? "official" : "rest",
+    mcpEndpoint: env.GITHUB_MCP_UPSTREAM_URL ?? DEFAULT_GITHUB_MCP_ENDPOINT,
+    mcpCommitTool: env.GITHUB_MCP_LIST_COMMITS_TOOL ?? "list_commits",
     token: env.GITHUB_TOKEN || env.GITHUB_PAT,
     apiBaseUrl: env.GITHUB_API_BASE_URL ?? DEFAULT_GITHUB_API_BASE_URL,
     apiVersion: env.GITHUB_API_VERSION ?? DEFAULT_GITHUB_API_VERSION,
@@ -314,9 +416,14 @@ export function githubServiceConfigFromEnv(env: NodeJS.ProcessEnv = process.env)
   };
 }
 
-function githubCacheKey(input: GitHubRecentCommitsRequest, mode: GitHubIntegrationMode, credentialCacheKey?: string) {
+function githubCacheKey(
+  input: GitHubRecentCommitsRequest,
+  mode: GitHubIntegrationMode,
+  provider: GitHubMcpProvider,
+  credentialCacheKey?: string
+) {
   const credentialPart = mode === "real" ? credentialCacheKey ?? "anonymous-or-env" : "mock";
-  return `github:${mode}:${credentialPart}:${input.repoOwner}/${input.repoName}:${input.branch}:${input.since ?? "latest"}:${input.runId ?? "manual"}`;
+  return `github:${mode}:${provider}:${credentialPart}:${input.repoOwner}/${input.repoName}:${input.branch}:${input.since ?? "latest"}:${input.runId ?? "manual"}`;
 }
 
 function buildMockCommits(repoUrl: string, branch: string, since?: string): GitHubCommit[] {
@@ -405,6 +512,70 @@ function mapCatalogRepository(body: GitHubRepositoryApiResponse): GitHubReposito
     description: body.description ?? null,
     pushedAt: body.pushed_at ?? null
   };
+}
+
+function officialMcpCommits(payload: unknown, input: GitHubRecentCommitsRequest): GitHubCommit[] {
+  const values = extractArray(payload, ["commits", "items", "nodes", "results"]);
+  const repoUrl = `https://github.com/${input.repoOwner}/${input.repoName}`;
+  return values
+    .map((value) => mapOfficialMcpCommit(repoUrl, value))
+    .filter((commit): commit is GitHubCommit => Boolean(commit))
+    .slice(0, 100);
+}
+
+function mapOfficialMcpCommit(repoUrl: string, value: unknown): GitHubCommit | null {
+  const record = asRecord(value);
+  const commit = asRecord(record.commit);
+  const author = asRecord(record.author);
+  const commitAuthor = asRecord(commit.author);
+  const sha = stringValue(record.sha) ?? stringValue(record.oid) ?? stringValue(record.hash);
+  const rawMessage = stringValue(record.message) ?? stringValue(commit.message) ?? stringValue(record.title);
+  const authoredAt =
+    stringValue(record.authoredAt) ??
+    stringValue(record.date) ??
+    stringValue(commitAuthor.date) ??
+    stringValue(asRecord(record.committer).date);
+  if (!sha || !rawMessage || !authoredAt) {
+    return null;
+  }
+
+  const url = stringValue(record.html_url) ?? stringValue(record.url) ?? `${repoUrl}/commit/${sha}`;
+  return {
+    sha,
+    message: rawMessage.split("\n")[0] ?? rawMessage,
+    authorName:
+      stringValue(record.authorName) ??
+      stringValue(commitAuthor.name) ??
+      stringValue(author.login) ??
+      "Unknown GitHub author",
+    authorLogin: stringValue(author.login) ?? stringValue(record.authorLogin),
+    authoredAt: new Date(authoredAt).toISOString(),
+    url
+  };
+}
+
+function extractArray(payload: unknown, keys: string[]): unknown[] {
+  if (Array.isArray(payload)) {
+    return payload;
+  }
+
+  const record = asRecord(payload);
+  for (const key of keys) {
+    const value = record[key];
+    if (Array.isArray(value)) {
+      return value;
+    }
+  }
+
+  return [];
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function stringValue(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
 function buildRealSummaryHints(repository: GitHubRepositoryMetadata, commits: GitHubCommit[]) {

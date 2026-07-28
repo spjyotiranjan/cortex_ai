@@ -12,7 +12,8 @@ import {
   LinkedInDraftPostRequestSchema,
   LinkedInPublishPostRequestSchema,
   PlatformArtifactSchema,
-  StepResultSchema
+  StepResultSchema,
+  validateCurrentPlatformExecutionPlan
 } from "../src";
 
 const fixture = (name: string): unknown =>
@@ -23,6 +24,30 @@ describe("contract schemas", () => {
     const result = ExecutionPlanSchema.safeParse(fixture("valid-flagship-plan.json"));
 
     expect(result.success).toBe(true);
+  });
+
+  it("validates supported current-platform execution plan subsets", () => {
+    const plan = ExecutionPlanSchema.parse(fixture("valid-flagship-plan.json"));
+    expect(validateCurrentPlatformExecutionPlan(plan)).toEqual({
+      valid: true,
+      errors: []
+    });
+  });
+
+  it("rejects unsupported current-platform actions before execution", () => {
+    const plan = ExecutionPlanSchema.parse(fixture("valid-flagship-plan.json"));
+    const result = validateCurrentPlatformExecutionPlan({
+      ...plan,
+      steps: [
+        {
+          ...plan.steps[0],
+          action: "delete_repository"
+        }
+      ]
+    });
+
+    expect(result.valid).toBe(false);
+    expect(result.errors.join(" ")).toContain("supported current-platform step subset");
   });
 
   it("rejects a plan with a missing dependency", () => {

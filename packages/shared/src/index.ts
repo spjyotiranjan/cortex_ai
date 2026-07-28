@@ -39,3 +39,4 @@ export function createHealthResponse(service: string): HealthResponse {
 }
 
 export * from "./contracts";
+export * from "./current-platform";

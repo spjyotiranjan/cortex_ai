@@ -158,6 +158,15 @@ Phase 15 knowledge and memory behavior:
 - The web dashboard exposes memory and graph controls through authenticated `/me/memories/*` and `/knowledge/*` endpoints.
 - User-disabled or deleted memories/entities remain disabled or deleted on later automatic indexing.
 
+Phase 16 current-platform execution behavior:
+
+- Shared TypeScript contracts define the supported current-platform tool catalog and canonical execution subsets. The API and Saga repository reject plans outside that contract before persistence; queues and workers also reject unknown step/action pairs before execution.
+- Plan approval includes connection preflight. GitHub read steps require a connected GitHub account, LinkedIn publish steps require a connected LinkedIn account with `w_member_social`, and Google Sheets upserts require a connected Google account with Sheets scope plus Drive metadata scope when the plan targets a sheet by title.
+- Answer-only read-only GitHub refreshes can persist source-labeled platform snapshots, such as repository stars, forks, and open issues, into the knowledge layer. These snapshots remain retrieval context and do not bypass approval for later writes.
+- Prefer ready-made MCP servers when they are platform-owned or otherwise production-grade for the required capability. The CORTEX service boundary should stay stable and map upstream MCP tool responses into shared contracts.
+- GitHub has a ready-made upstream MCP server. `mcp/github` can call that server for recent-commit reads when `GITHUB_MCP_PROVIDER=official`, while continuing to expose `POST /tools/get-recent-commits` to the worker and API.
+- Google Sheets and LinkedIn continue using the current narrow production adapters. Do not replace them with unofficial/community MCP servers in product runtime unless the server is production-grade, supports user-owned credentials, and preserves idempotency and approval requirements.
+
 ## GitHub
 
 Initial capabilities:

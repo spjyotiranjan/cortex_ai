@@ -127,8 +127,10 @@ Contract rules:
 - The API builds planner resource context from connected account metadata, stored platform resource catalogs, user defaults, prior Saga runs, and platform artifacts so users do not manually type raw repo owners, repo names, LinkedIn author URNs, or Google spreadsheet IDs in normal product flows.
 - Plan intents ask the planner for a structured plan when the message requests action. Read-only GitHub/context questions must stay answer-only unless the user also asks for a write, publish, log, or update action.
 - Generated plans are persisted and linked to a Saga run in `READY` state with `context.planReview.required=true`.
+- Generated plans must validate against the shared current-platform action contract before persistence. The supported execution subsets remain GitHub read, GitHub summary, GitHub summary plus LinkedIn, GitHub summary plus Google Sheets, and the full GitHub/LinkedIn/Google Sheets workflow.
 - No side-effecting external platform step is enqueued from `POST /chat/messages`.
 - Phase 13 plan approval is required before chat-generated runs can be queued. Approval references the exact persisted generated plan version.
+- Plan approval runs connection preflight before queueing. Missing platform connections or missing scopes block approval with a structured preflight response.
 - Read-only knowledge refreshes are authenticated, audited, source-labeled, and do not create Saga execution runs unless the user asks for an action workflow.
 - Memory APIs expose automatically extracted memories so users can inspect, edit, disable, delete, merge, or re-index them.
 - Knowledge APIs expose user-scoped graph entities, relations, source records, platform snapshots, and semantic search results. Entity controls preserve disabled/deleted user state across later automatic refreshes.
@@ -231,7 +233,28 @@ Returns the user-owned generated plan, linked Saga run, and API-computed review 
       "GitHub repository context and recent commit artifact.",
       "Generated milestone summary from approved read context.",
       "LinkedIn draft and, after approval, published post artifact."
-    ]
+    ],
+    "preflight": {
+      "status": "ok",
+      "checks": [
+        {
+          "platform": "github",
+          "status": "ok",
+          "connectionId": "conn_github",
+          "message": "github connection is ready.",
+          "requiredScopes": [],
+          "missingScopes": []
+        },
+        {
+          "platform": "linkedin",
+          "status": "ok",
+          "connectionId": "conn_linkedin",
+          "message": "linkedin connection is ready.",
+          "requiredScopes": ["w_member_social"],
+          "missingScopes": []
+        }
+      ]
+    }
   },
   "queued": null
 }
@@ -248,6 +271,7 @@ Approval rules:
 - The plan must still be in `generated` status.
 - The linked run must still be in `READY` status.
 - The API persists approval metadata before enqueueing `saga.control`.
+- The API recomputes connection preflight before approval. If a required connection is absent, expired, or missing required scopes such as LinkedIn `w_member_social` or Google Sheets/Drive metadata scopes, approval is rejected and no worker jobs are queued.
 - LinkedIn publish steps are patched with `approved: true`, `approvedPlanId`, and `approvalSource: "full_plan_review"` before execution starts.
 
 Response shape is the same as `GET /plans/:planId`, with `plan.status: "approved"` and a non-null `queued` object.
@@ -976,6 +1000,8 @@ Response:
 Phase 11 note: real mode is the default for product runtime. Explicit mock mode returns the same shape with `source: "mock"` only when `GITHUB_INTEGRATION_MODE=mock`; the worker and API continue using the same Saga step and MCP endpoint.
 
 The `GITHUB_TOKEN` environment path is for isolated adapter smoke tests only. Product GitHub calls should use a user-owned connection resolved from the authenticated Saga user, including normal product-path local runs.
+
+Phase 16 note: `mcp/github` can bridge the CORTEX `POST /tools/get-recent-commits` contract to GitHub's ready-made upstream MCP server by setting `GITHUB_MCP_PROVIDER=official`. The upstream tool currently used for this bridge is `list_commits`; the service maps the upstream MCP tool result back into the CORTEX `GitHubRecentCommitsResponse` shape so the API, worker, Saga state, and UI do not depend on raw upstream MCP schemas. Repository catalog sync continues to use the CORTEX GitHub adapter until an upstream MCP path can provide the same authenticated account catalog semantics.
 
 ## User Connection API
 

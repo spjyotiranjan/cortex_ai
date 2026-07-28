@@ -159,6 +159,12 @@ Required behavior:
 
 Do not emit API display aliases such as `fetch_github_context` as action names. Step IDs and action names are different.
 
+Phase 16 execution contract:
+
+- The Python planner still validates canonical current-platform subsets before returning a plan.
+- The TypeScript runtime also validates the same supported subsets through `packages/shared/src/current-platform.ts` before plan persistence, approval, queueing, and worker execution.
+- If the model proposes an unsupported platform/action, the planner should return `unsupported` or fail closed. If an unsupported plan still reaches the API, the API rejects it and no Saga steps or idempotency keys are created.
+
 ## HTTP Contract
 
 Preserve these endpoints:

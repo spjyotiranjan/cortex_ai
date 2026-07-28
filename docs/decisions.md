@@ -773,3 +773,23 @@ Consequences:
 - User-disabled or deleted memories/entities must not be silently reactivated by later indexing.
 - Embedding failures are audited/logged and must not roll back successful Saga completion.
 - The TypeScript runtime depends on `@langchain/openai` for OpenAI embedding generation instead of maintaining a local HTTP client.
+
+## 2026-07-09: Enforce Current-Platform Actions and Prefer Ready-Made MCP Providers
+
+Decision:
+
+Phase 16 treats the current platform set as a strict execution contract. Supported GitHub, system summary, LinkedIn, and Google Sheets actions are defined in shared TypeScript helpers and validated before plan persistence, approval, queueing, and worker execution.
+
+Ready-made MCP providers should be preferred when they are platform-owned or otherwise production-grade for the required capability. The CORTEX worker/API contract should remain stable, with service adapters mapping upstream MCP tools into CORTEX shared contracts.
+
+Reason:
+
+Generalizing execution increases the risk that an LLM, stale row, or manual queue insertion could introduce an unknown action. Central validation keeps current-platform generalization safe while preserving full approval and idempotency. Ready-made MCP providers reduce custom platform code where a trustworthy provider exists, but they must not leak raw upstream schemas into Saga state or bypass user-owned connection, audit, or approval rules.
+
+Consequences:
+
+- `packages/shared/src/current-platform.ts` is the TypeScript source of truth for supported current-platform execution subsets, side-effect classification, connection requirements, and output summaries.
+- `SagaRepository`, API plan review, queues, and `McpWorkflowExecutor` all reject unsupported step/action pairs.
+- Plan approval includes connection and scope preflight before queueing.
+- `mcp/github` can use GitHub's ready-made upstream MCP server for recent-commit reads when `GITHUB_MCP_PROVIDER=official`, while preserving the CORTEX `get-recent-commits` response shape.
+- Google Sheets and LinkedIn remain on current narrow production adapters until a production-grade platform-owned MCP provider can satisfy required user-owned credential, idempotency, and approval semantics.

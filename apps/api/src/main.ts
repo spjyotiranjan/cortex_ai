@@ -28,20 +28,25 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import {
   ChatMessageRequestSchema,
   ChatMessageResponseSchema,
+  CURRENT_PLATFORM_TOOL_CATALOG,
   DEFAULT_PORTS,
   FailureSimulationRequestSchema,
   GitHubRecentCommitsResponseSchema,
   PlannerChatResponseSchema,
   SERVICE_NAMES,
   UserCommandSchema,
+  assertCurrentPlatformExecutionPlan,
   createHealthResponse,
+  currentPlatformStepOutputSummary,
+  isCurrentPlatformSideEffectingStep,
+  requiredCurrentPlatformConnections,
   type ChatMessageResponse,
   type GitHubRecentCommitsResponse,
   type JsonValue,
   type KnowledgeContextItem,
+  type Platform,
   type PlannerChatRequest,
-  type PlannerChatResponse,
-  type ToolCatalogItem
+  type PlannerChatResponse
 } from "@cortex/shared";
 import {
   AuthRepository,
@@ -64,6 +69,7 @@ import {
   enqueueStepRetry,
   loadFlagshipFallbackPlan,
   resourceContextToKnowledge,
+  buildCurrentPlatformPlanPreflight,
   type Database,
   type ExecutionQueues,
   type GeneratedPlanRecord,
@@ -588,6 +594,7 @@ class ChatController {
       resourceContext,
       connectionRepository: this.connectionRepository
     });
+    await indexReadOnlyPlatformSnapshots(user.id, readOnlyKnowledge, this.knowledgeRepository);
     const knowledge = [
       ...readOnlyKnowledge,
       ...(await this.knowledgeRepository.buildKnowledgeContext(user.id, {
@@ -645,6 +652,15 @@ class ChatController {
     if (plannerResponse.intent === "execution_plan") {
       if (!plannerResponse.plan) {
         throw new BadRequestException("Planner did not return an execution plan.");
+      }
+
+      try {
+        assertCurrentPlatformExecutionPlan(plannerResponse.plan);
+      } catch (error) {
+        throw new BadRequestException({
+          message: "Planner returned an unsupported current-platform execution plan.",
+          detail: error instanceof Error ? error.message : String(error)
+        });
       }
 
       if (isReadOnlyExecutionPlan(plannerResponse.plan)) {
@@ -884,6 +900,7 @@ class PlansController {
   constructor(
     @Inject(ChatRepository) private readonly chatRepository: ChatRepository,
     @Inject(SagaRepository) private readonly sagaRepository: SagaRepository,
+    @Inject(ConnectionRepository) private readonly connectionRepository: ConnectionRepository,
     @Inject(EXECUTION_QUEUES) private readonly executionQueues: ExecutionQueues
   ) {}
 
@@ -893,7 +910,7 @@ class PlansController {
     const plan = await this.getOwnedPlan(user.id, planId);
     const run = await this.getLinkedRun(plan);
 
-    return planReviewResponse(plan, run);
+    return this.planReviewResponse(user.id, plan, run);
   }
 
   @Post(":planId/approve")
@@ -903,6 +920,7 @@ class PlansController {
     const run = await this.getLinkedRun(plan);
     assertPlanCanReceiveDecision(plan);
     assertRunCanReceivePlanDecision(run, "approve");
+    await this.assertPlanPreflightPasses(user.id, plan);
 
     const approvedAt = new Date().toISOString();
     const approvedPlan = await this.chatRepository.approveGeneratedPlan({
@@ -938,7 +956,7 @@ class PlansController {
     const queued = await enqueueSagaRun(this.executionQueues, run.id);
     const updatedRun = await this.sagaRepository.getRun(run.id);
 
-    return planReviewResponse(approvedPlan, updatedRun ?? run, queued);
+    return this.planReviewResponse(user.id, approvedPlan, updatedRun ?? run, queued);
   }
 
   @Post(":planId/reject")
@@ -963,7 +981,7 @@ class PlansController {
     await this.closeRunForPlan(run, rejectedPlan, "rejected", reason, user.id);
     const updatedRun = await this.sagaRepository.getRun(run.id);
 
-    return planReviewResponse(rejectedPlan, updatedRun ?? run);
+    return this.planReviewResponse(user.id, rejectedPlan, updatedRun ?? run);
   }
 
   @Post(":planId/cancel")
@@ -988,7 +1006,25 @@ class PlansController {
     await this.closeRunForPlan(run, cancelledPlan, "cancelled", reason, user.id);
     const updatedRun = await this.sagaRepository.getRun(run.id);
 
-    return planReviewResponse(cancelledPlan, updatedRun ?? run);
+    return this.planReviewResponse(user.id, cancelledPlan, updatedRun ?? run);
+  }
+
+  private async planReviewResponse(userId: string, plan: GeneratedPlanRecord, run: SagaRunRecord, queued: unknown = null) {
+    const connections = await this.connectionRepository.listUserConnections(userId);
+    return planReviewResponse(plan, run, queued, buildCurrentPlatformPlanPreflight(plan.plan, connections));
+  }
+
+  private async assertPlanPreflightPasses(userId: string, plan: GeneratedPlanRecord) {
+    const connections = await this.connectionRepository.listUserConnections(userId);
+    const preflight = buildCurrentPlatformPlanPreflight(plan.plan, connections);
+    if (preflight.status === "ok") {
+      return;
+    }
+
+    throw new BadRequestException({
+      message: "Plan cannot be approved until required connections are ready.",
+      preflight
+    });
   }
 
   private async getOwnedPlan(userId: string, planId: string) {
@@ -1447,11 +1483,16 @@ async function assertRunApprovedForQueue(chatRepository: ChatRepository, runId: 
   );
 }
 
-function planReviewResponse(plan: GeneratedPlanRecord, run: SagaRunRecord, queued: unknown = null) {
+function planReviewResponse(
+  plan: GeneratedPlanRecord,
+  run: SagaRunRecord,
+  queued: unknown = null,
+  preflight: ReturnType<typeof buildCurrentPlatformPlanPreflight> | null = null
+) {
   return {
     plan,
     run,
-    review: buildPlanReviewSummary(plan),
+    review: buildPlanReviewSummary(plan, preflight),
     queued
   };
 }
@@ -1505,14 +1546,11 @@ function buildDashboardSummary(
   };
 }
 
-function buildPlanReviewSummary(plan: GeneratedPlanRecord) {
-  const requiredConnections = Array.from(
-    new Set(
-      plan.plan.steps
-        .filter((step) => step.platform !== "system")
-        .map((step) => step.platform)
-    )
-  );
+function buildPlanReviewSummary(
+  plan: GeneratedPlanRecord,
+  preflight: ReturnType<typeof buildCurrentPlatformPlanPreflight> | null = null
+) {
+  const requiredConnections = requiredCurrentPlatformConnections(plan.plan);
   const sideEffectingSteps = plan.plan.steps.filter(isSideEffectingStep).map((step) => ({
     id: step.id,
     platform: step.platform,
@@ -1526,7 +1564,8 @@ function buildPlanReviewSummary(plan: GeneratedPlanRecord) {
     status: plan.status,
     requiredConnections,
     sideEffectingSteps,
-    estimatedOutputs: plan.plan.steps.map((step) => estimatedStepOutput(step.platform, step.action))
+    estimatedOutputs: plan.plan.steps.map((step) => estimatedStepOutput(step.platform, step.action)),
+    preflight
   };
 }
 
@@ -1677,7 +1716,7 @@ function optionalTrimmedString(value: unknown, name: string) {
 }
 
 function isSideEffectingStep(step: GeneratedPlanRecord["plan"]["steps"][number]) {
-  return step.platform === "linkedin" || step.platform === "google";
+  return isCurrentPlatformSideEffectingStep(step);
 }
 
 function sideEffectRisk(platform: string, action: string) {
@@ -1693,23 +1732,7 @@ function sideEffectRisk(platform: string, action: string) {
 }
 
 function estimatedStepOutput(platform: string, action: string) {
-  if (platform === "github") {
-    return "GitHub repository context and recent commit artifact.";
-  }
-
-  if (platform === "system") {
-    return "Generated milestone summary from approved read context.";
-  }
-
-  if (platform === "linkedin") {
-    return "LinkedIn draft and, after approval, published post artifact.";
-  }
-
-  if (platform === "google") {
-    return "Idempotent Google Sheets milestone row artifact.";
-  }
-
-  return `${platform}.${action} result artifact.`;
+  return currentPlatformStepOutputSummary({ platform: platform as Platform, action });
 }
 
 function assertLegacyMockEndpointsEnabled() {
@@ -1767,41 +1790,8 @@ async function requestPlannerChat(input: PlannerChatRequest): Promise<PlannerCha
   return parsed.data;
 }
 
-function defaultPlannerToolCatalog(): ToolCatalogItem[] {
-  return [
-    {
-      platform: "github",
-      action: "get_recent_commits",
-      description: "Read repository metadata, recent commits, pull requests, and issues for the connected GitHub account.",
-      sideEffect: false,
-      requiredInputs: ["repoOwner", "repoName"],
-      optionalInputs: ["branch"]
-    },
-    {
-      platform: "system",
-      action: "generate_milestone_summary",
-      description: "Summarize retrieved platform context into professional milestone text.",
-      sideEffect: false,
-      requiredInputs: ["sourceStepId"],
-      optionalInputs: ["tone"]
-    },
-    {
-      platform: "linkedin",
-      action: "publish_post",
-      description: "Create a LinkedIn post only after explicit user approval.",
-      sideEffect: true,
-      requiredInputs: ["sourceStepId", "approved"],
-      optionalInputs: ["visibility"]
-    },
-    {
-      platform: "google",
-      action: "upsert_milestone",
-      description: "Upsert a milestone row into a connected Google Sheet by stable workflow identity.",
-      sideEffect: true,
-      requiredInputs: ["projectName", "milestone"],
-      optionalInputs: ["spreadsheetId", "spreadsheetTitle", "worksheetName"]
-    }
-  ];
+function defaultPlannerToolCatalog() {
+  return CURRENT_PLATFORM_TOOL_CATALOG.map((tool) => ({ ...tool }));
 }
 
 async function buildReadOnlyPlatformKnowledge(input: {
@@ -1984,6 +1974,58 @@ function githubRecentCommitsKnowledgeItem(
       rateLimit: response.rateLimit ? toJsonRecord(response.rateLimit) : undefined
     })
   };
+}
+
+async function indexReadOnlyPlatformSnapshots(
+  userId: string,
+  knowledge: KnowledgeContextItem[],
+  knowledgeRepository: KnowledgeRepository
+) {
+  for (const item of knowledge) {
+    if (item.platform !== "github" || item.payload.source !== "github_readonly_chat_context") {
+      continue;
+    }
+
+    const payload = asChatRecord(item.payload);
+    const repository = asChatRecord(payload.repository);
+    const repositoryFullName = safeString(payload.repositoryFullName) ?? safeString(repository.fullName);
+    if (!repositoryFullName) {
+      continue;
+    }
+
+    const capturedAt = item.freshness ?? new Date().toISOString();
+    for (const metric of [
+      ["stargazers", repository.stargazersCount],
+      ["forks", repository.forksCount],
+      ["open_issues", repository.openIssuesCount]
+    ] as const) {
+      const value = typeof metric[1] === "number" ? metric[1] : null;
+      if (value === null) {
+        continue;
+      }
+
+      await knowledgeRepository.indexPlatformSnapshot({
+        userId,
+        platform: "github",
+        subjectType: "repository",
+        subjectId: repositoryFullName,
+        metricName: metric[0],
+        metricValue: {
+          value
+        },
+        capturedAt,
+        title: `GitHub ${repositoryFullName} ${metric[0]}`,
+        content: `Read-only GitHub refresh observed ${repositoryFullName} ${metric[0]} = ${value}.`,
+        url: item.url ?? null,
+        payload: {
+          source: "github_readonly_chat_context",
+          knowledgeItemId: item.id,
+          repositoryFullName,
+          branch: payload.branch ?? null
+        }
+      });
+    }
+  }
 }
 
 function githubReadOnlyFailureKnowledge(

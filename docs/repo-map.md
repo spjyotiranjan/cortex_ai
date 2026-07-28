@@ -24,7 +24,8 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 - Phase 13 full-plan review and approval is implemented: chat-generated plans are previewed, approved, rejected, or cancelled through persisted API state; approved plans enqueue execution; and workers refuse unapproved chat-generated runs.
 - Phase 14 chat-first UI and control dashboards are implemented with server-backed dashboard read models and a modern chat/workspace layout.
 - Phase 15 user knowledge graph plus pgvector memory is implemented: Postgres stores source records, memories, embeddings, graph entities/relations, platform metric snapshots, and audit events; chat and completed runs feed the knowledge layer; the planner receives vector memory plus deterministic graph context; and the dashboard exposes a physics-based knowledge graph canvas with memory controls.
-- Later roadmap: Phase 16 general current-platform execution and Q&A, Phase 17 hardening/deployment.
+- Phase 16 general current-platform execution and Q&A is implemented: supported current-platform actions are validated centrally, plan approval includes connection/scope preflight, read-only GitHub snapshots feed durable knowledge, and `mcp/github` can optionally bridge to GitHub's ready-made upstream MCP server.
+- Later roadmap: Phase 17 hardening/deployment.
 
 ## Directory Tree
 
@@ -127,6 +128,7 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   +-- tsconfig.json
 |   |   +-- src/
 |   |   |   +-- github-client.ts
+|   |   |   +-- mcp-client.ts
 |   |   |   +-- main.ts
 |   |   +-- test/
 |   |       +-- github-client.test.ts
@@ -163,6 +165,7 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |   |   |   +-- knowledge-repository.ts
 |   |   |   +-- mcp-workflow-executor.ts
 |   |   |   +-- mock-mcp-workflow-executor.ts
+|   |   |   +-- plan-preflight.ts
 |   |   |   +-- resource-context.ts
 |   |   |   +-- saga-repository.ts
 |   |   |   +-- saga-state.ts
@@ -176,6 +179,7 @@ Use this file before deep traversal. It does not replace the architecture docs; 
 |       +-- fixtures/
 |       +-- package.json
 |       +-- src/
+|       |   +-- current-platform.ts
 |       |   +-- contracts.ts
 |       |   +-- index.ts
 |       +-- test/
@@ -361,6 +365,8 @@ POST http://localhost:5103/mock/reset
 
 The GitHub, Google, and LinkedIn MCP services default to real adapter mode after Phase 11. Set `GITHUB_INTEGRATION_MODE=mock`, `GOOGLE_INTEGRATION_MODE=mock`, or `LINKEDIN_INTEGRATION_MODE=mock` only for isolated tests or local contract checks. Worker product execution requires user-owned connected accounts by default; process-level tokens are local adapter smoke-test paths only.
 
+Phase 16 keeps the CORTEX MCP compatibility endpoints stable while allowing `mcp/github` to call GitHub's ready-made upstream MCP server for recent-commit reads when `GITHUB_MCP_PROVIDER=official` is configured. Google Sheets and LinkedIn stay on the current narrow production adapters until a production-grade platform-owned MCP replacement exists for the required operations.
+
 ## Planned Product Direction
 
 The Phase 12 API/web chat surface, Phase 12.6 planner service, Phase 12.7 resource-context cleanup, and Phase 13 full-plan approval gate are implemented. Future API work begins with the broader chat-first UI and memory/knowledge graph phases.
@@ -462,12 +468,14 @@ Saga persistence:
 MCP workflow execution:
 
 - `packages/orchestrator/src/mcp-workflow-executor.ts`
+- `packages/orchestrator/src/plan-preflight.ts`
 - `packages/orchestrator/src/execution-queues.ts`
 - `packages/orchestrator/test/execution-queues.test.ts`
 - `packages/orchestrator/test/plan-subset-execution.test.ts`
 - `apps/api/test/mock-mcp-workflow-executor.db.test.ts`
 - `mcp/github/src/main.ts`
 - `mcp/github/src/github-client.ts`
+- `mcp/github/src/mcp-client.ts`
 - `mcp/linkedin/src/main.ts`
 - `mcp/linkedin/src/linkedin-client.ts`
 - `mcp/google/src/main.ts`
@@ -494,6 +502,7 @@ Phase 12.6 planner rebuild:
 - `packages/orchestrator/src/chat-repository.ts`
 - `packages/orchestrator/src/resource-context.ts`
 - `packages/shared/src/contracts.ts`
+- `packages/shared/src/current-platform.ts`
 - `infra/postgres/migrations/004_chat_planner.sql`
 - `infra/postgres/migrations/005_plan_review.sql`
 

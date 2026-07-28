@@ -5,6 +5,7 @@ import {
   GoogleUpsertMilestoneResponseSchema,
   LinkedInDraftPostResponseSchema,
   LinkedInPublishPostResponseSchema,
+  assertCurrentPlatformExecutionPlan,
   type ErrorContract,
   type GitHubRecentCommitsResponse,
   type GoogleUpsertMilestoneResponse,
@@ -142,6 +143,20 @@ export class McpWorkflowExecutor {
   async ensureRunIsRunning(run: SagaRunRecord) {
     if (runRequiresPlanApproval(run)) {
       throw new McpExecutionStateError(`Run ${run.id} is waiting for full-plan approval.`);
+    }
+
+    if (!run.plan) {
+      throw new McpExecutionStateError(`Run ${run.id} has no execution plan.`);
+    }
+
+    try {
+      assertCurrentPlatformExecutionPlan(run.plan);
+    } catch (error) {
+      throw new McpExecutionStateError(
+        `Run ${run.id} has an unsupported current-platform plan: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
     }
 
     if (run.status === "RUNNING") {
@@ -714,6 +729,7 @@ function findStep(run: SagaRunRecord, stepId: string) {
     throw new McpExecutionStateError(`Saga step not found: ${run.id}/${stepId}`);
   }
 
+  assertStepAction(step);
   return step;
 }
 
@@ -723,6 +739,19 @@ function findOptionalStep(run: SagaRunRecord, stepId: string) {
 
 function hasStep(run: SagaRunRecord, stepId: string) {
   return Boolean(findOptionalStep(run, stepId));
+}
+
+function assertStepAction(step: SagaStepRecord) {
+  const expected: Record<string, { platform: SagaStepRecord["platform"]; action: string }> = {
+    fetch_github_context: { platform: "github", action: "get_recent_commits" },
+    generate_summary: { platform: "system", action: "generate_milestone_summary" },
+    publish_linkedin_post: { platform: "linkedin", action: "publish_post" },
+    upsert_google_sheet_row: { platform: "google", action: "upsert_milestone" }
+  };
+  const contract = expected[step.id];
+  if (!contract || contract.platform !== step.platform || contract.action !== step.action) {
+    throw new McpExecutionStateError(`Unsupported MCP workflow step action: ${step.id}:${step.platform}.${step.action}.`);
+  }
 }
 
 function parseCompletedGitHub(step: SagaStepRecord) {

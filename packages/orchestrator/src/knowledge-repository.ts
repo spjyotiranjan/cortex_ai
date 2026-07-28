@@ -426,6 +426,20 @@ interface SnapshotCandidate {
   payload?: JsonRecord;
 }
 
+export interface PlatformSnapshotIndexInput {
+  userId: string;
+  platform: Platform;
+  subjectType: string;
+  subjectId: string;
+  metricName: string;
+  metricValue: JsonRecord;
+  capturedAt?: string;
+  title?: string;
+  content?: string;
+  url?: string | null;
+  payload?: JsonRecord;
+}
+
 export class KnowledgeRepository {
   private readonly resourceContextRepository: ResourceContextRepository;
 
@@ -1156,6 +1170,58 @@ export class KnowledgeRepository {
       [userId, limit]
     );
     return result.rows.map(mapSnapshot);
+  }
+
+  async indexPlatformSnapshot(input: PlatformSnapshotIndexInput) {
+    const capturedAt = input.capturedAt ?? new Date().toISOString();
+    const sourceId = `${input.platform}:${input.subjectType}:${input.subjectId}:${input.metricName}:${capturedAt}`;
+    const title =
+      input.title ?? `${input.platform} ${input.subjectType} ${input.subjectId} ${input.metricName}`;
+    const content =
+      input.content ??
+      `${title}: ${JSON.stringify(input.metricValue)}. Source captured at ${capturedAt}.`;
+    const source = await this.upsertSourceRecord({
+      userId: input.userId,
+      sourceType: "platform_snapshot",
+      sourceId,
+      platform: input.platform,
+      title,
+      url: input.url ?? null,
+      content,
+      payload: input.payload ?? {},
+      freshnessAt: capturedAt
+    });
+    const snapshot = await this.upsertSnapshot({
+      userId: input.userId,
+      sourceRecordId: source.id,
+      platform: input.platform,
+      subjectType: input.subjectType,
+      subjectId: input.subjectId,
+      metricName: input.metricName,
+      metricValue: input.metricValue,
+      capturedAt,
+      payload: input.payload ?? {}
+    });
+    await this.upsertEntity({
+      userId: input.userId,
+      sourceRecordId: source.id,
+      entityType: "platform_snapshot",
+      platform: input.platform,
+      name: title,
+      normalizedKey: normalizedKey(`platform_snapshot:${input.platform}:${input.subjectType}:${input.subjectId}:${input.metricName}`),
+      summary: content,
+      confidence: 0.9,
+      payload: {
+        snapshotId: snapshot.id,
+        subjectType: input.subjectType,
+        subjectId: input.subjectId,
+        metricName: input.metricName,
+        metricValue: input.metricValue,
+        ...(input.payload ?? {})
+      }
+    });
+
+    return snapshot;
   }
 
   private async indexRunRow(run: SagaRunIndexRow) {

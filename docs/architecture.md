@@ -71,6 +71,7 @@ Roadmap direction after Phase 12:
 - Phase 13 implemented full-plan approval before side-effecting external work while allowing answer-only chat to remain non-executing. Active read-only knowledge refreshes remain future work.
 - Phase 14 replaces the simulator-first UI with a chat-first product workspace plus control dashboards.
 - Phase 15 adds a user knowledge graph and automatic memory with Postgres pgvector. The first implementation stores source records, extracted memories, embeddings, graph entities/relations, metric snapshots, and audit events; chat and completed runs feed retrieval context back into planner calls.
+- Phase 16 generalizes current-platform execution without expanding platform coverage. Supported GitHub, system summary, LinkedIn, and Google Sheets actions are validated in shared contracts before persistence, before approval, and before worker execution. Approval review includes connection and scope preflight, and read-only platform refresh snapshots feed the durable knowledge layer.
 
 ## Production-Parity Runtime Rule
 
@@ -176,6 +177,13 @@ Each platform gets its own boundary:
 MCP tools should expose narrow, stable operations rather than leaking raw platform SDK details into the orchestrator.
 
 MCP boundaries may also support authenticated read-only resource discovery, such as GitHub repository lists/default branches, Google spreadsheets/worksheets, and LinkedIn publish-capable identity metadata. The GitHub MCP currently exposes read-only repository listing. API or sync layers persist those results for planner resource context; the planner does not fetch them directly.
+
+Phase 16 MCP provider policy:
+
+- Prefer ready-made platform MCP servers when they are platform-owned or otherwise production-grade for the needed operation.
+- Keep the CORTEX MCP compatibility endpoints stable so Saga workers do not depend on raw upstream MCP tool schemas.
+- `mcp/github` can call GitHub's ready-made upstream MCP server for recent-commit reads when `GITHUB_MCP_PROVIDER=official` is configured, while still returning the CORTEX `get-recent-commits` contract.
+- Google Sheets and LinkedIn remain on the current narrow adapters until a production-grade platform-owned MCP option can cover the required read/write operations with user-owned credentials, idempotency, and approval semantics.
 
 ### User Connections
 

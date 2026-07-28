@@ -592,6 +592,16 @@ Exit criteria:
 - The planner produces only supported tool calls and the executor refuses unknown actions.
 - Every external side effect still uses stable idempotency keys, durable Saga state, and full-plan approval.
 
+Implemented:
+
+- Shared TypeScript contracts now expose the current-platform tool catalog, supported canonical plan subsets, side-effect classification, required connection extraction, output summaries, and plan validation helpers for GitHub, system summary, LinkedIn, and Google Sheets.
+- `SagaRepository.storePlan` validates every persisted plan against the supported current-platform subsets before creating Saga steps or idempotency keys.
+- `McpWorkflowExecutor.ensureRunIsRunning` and queue selection now refuse unknown step/action combinations even if a bad row or stale queue job is inserted manually.
+- Plan review now includes connection preflight checks for required current-platform connections and scopes. Approval is blocked until missing GitHub, LinkedIn, or Google Sheets connections/scopes are fixed.
+- Read-only GitHub chat refreshes that include repository metrics are persisted as platform snapshots in the knowledge layer, so answer-only connected-platform context can be retrieved later without creating a Saga run.
+- The GitHub MCP compatibility service can optionally call GitHub's ready-made upstream MCP server for recent-commit reads by setting `GITHUB_MCP_PROVIDER=official`. The worker/API contract remains stable while the platform boundary shifts toward ready-made MCP where a production-grade platform-owned option exists.
+- Google Sheets and LinkedIn continue using the existing narrow adapters because no production-grade, platform-owned MCP server with the required product capabilities is currently documented for those platforms. They remain behind MCP-style service boundaries until a ready-made option can replace the internal adapter without changing Saga semantics.
+
 ## Phase 17: Hardening, Observability, and Deployment
 
 Deliverables:

@@ -140,6 +140,17 @@ describe("execution queue helpers", () => {
     expect(recordedJobs[0].options.delay).toBe(0);
     expect(run.steps[0].status).toBe("QUEUED");
   });
+
+  it("refuses to queue unknown current-platform actions", async () => {
+    const run = buildRun([
+      buildStep({ id: "fetch_github_context", platform: "github", action: "delete_repository" })
+    ]);
+    const repository = fakeRepository(run);
+
+    await expect(enqueueReadySteps(fakeQueues([]), repository, run.id)).rejects.toThrow(
+      "No execution queue for supported current-platform step"
+    );
+  });
 });
 
 function fakeQueues(recordedJobs: RecordedJob[]) {

@@ -409,7 +409,17 @@ GITHUB_API_VERSION=2022-11-28
 GITHUB_USER_AGENT=cortex-ai-local
 GITHUB_REPOSITORY_LIST_LIMIT=100
 GITHUB_RESOURCE_SYNC_TTL_MS=300000
+GITHUB_MCP_PROVIDER=rest
+GITHUB_MCP_UPSTREAM_URL=https://api.githubcopilot.com/mcp/
+GITHUB_MCP_LIST_COMMITS_TOOL=list_commits
 ```
+
+Phase 16 optional ready-made MCP bridge:
+
+- Keep `GITHUB_MCP_PROVIDER=rest` for the current direct GitHub REST adapter path.
+- Set `GITHUB_MCP_PROVIDER=official` to have `mcp/github` call GitHub's ready-made upstream MCP server for recent-commit reads while still returning the CORTEX `get-recent-commits` contract to the worker/API.
+- The upstream bridge uses the connected user's token from the normal CORTEX connection flow. Do not replace user-owned connections with process-level tokens for product-path runs.
+- Repository catalog sync still uses the current CORTEX GitHub adapter because it needs account-catalog semantics for planner resource selection.
 
 Restart `mcp/github` after changing the env file. If you use root `npm run dev`, stop it and start it again so `scripts/run-with-env.mjs` reloads `mcp/github/.env.local`.
 

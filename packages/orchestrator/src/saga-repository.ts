@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   ExecutionPlanSchema,
+  assertCurrentPlatformExecutionPlan,
   type ExecutionPlan,
   type JsonValue,
   type Platform,
@@ -197,6 +198,7 @@ export class SagaRepository {
 
   async storePlan(runId: string, plan: ExecutionPlan) {
     const validatedPlan = preparePlanForRun(ExecutionPlanSchema.parse(plan), runId);
+    assertCurrentPlatformExecutionPlan(validatedPlan);
 
     return this.db.transaction(async (client) => {
       const current = await selectRunForUpdate(client, runId);

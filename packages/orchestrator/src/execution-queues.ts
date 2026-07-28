@@ -225,23 +225,23 @@ export function createExecutionWorkerPool(options: CreateExecutionWorkerPoolOpti
 }
 
 export function queueNameForStep(step: SagaStepRecord) {
-  if (step.id === "generate_summary" || step.platform === "system") {
+  if (step.id === "generate_summary" && step.platform === "system" && step.action === "generate_milestone_summary") {
     return EXECUTION_QUEUE_NAMES.sagaControl;
   }
 
-  if (step.platform === "github") {
+  if (step.id === "fetch_github_context" && step.platform === "github" && step.action === "get_recent_commits") {
     return EXECUTION_QUEUE_NAMES.githubRead;
   }
 
-  if (step.platform === "linkedin") {
+  if (step.id === "publish_linkedin_post" && step.platform === "linkedin" && step.action === "publish_post") {
     return EXECUTION_QUEUE_NAMES.linkedinPublish;
   }
 
-  if (step.platform === "google") {
+  if (step.id === "upsert_google_sheet_row" && step.platform === "google" && step.action === "upsert_milestone") {
     return EXECUTION_QUEUE_NAMES.googleSheet;
   }
 
-  throw new Error(`No execution queue for step ${step.id} on platform ${step.platform}.`);
+  throw new Error(`No execution queue for supported current-platform step ${step.id}:${step.platform}.${step.action}.`);
 }
 
 async function processRunJob(

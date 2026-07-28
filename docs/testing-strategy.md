@@ -91,6 +91,10 @@ Cover:
 - LangGraph planner graph returns selection-oriented clarification when multiple connected resources match and connect/sync guidance when no resource exists.
 - LangGraph planner graph does not call MCP write/publish endpoints or enqueue worker jobs.
 - Planner emits canonical worker-compatible step IDs and action names for current-platform execution plans.
+- Shared current-platform validation rejects unsupported actions before plan persistence.
+- API plan approval preflight blocks missing current-platform connections or missing LinkedIn/Google scopes before queueing.
+- Worker queue selection and executor startup refuse unknown step/action pairs even if bad data is inserted manually.
+- GitHub upstream MCP bridge maps the ready-made `list_commits` MCP tool response into the CORTEX recent-commits contract without changing worker behavior.
 - Resource context repository builds planner context from durable user connections, active GitHub repository sync, prior run context, and artifacts without exposing tokens to the planner or UI.
 - Product chat requests include API-built resource context and selected resource hints instead of raw repo owner/name or spreadsheet ID fields.
 - LangGraph approval interrupt tests prove a generated plan pauses before execution and resumes only after the API persists approval.

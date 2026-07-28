@@ -182,6 +182,104 @@ describe("GitHubRecentCommitsService", () => {
     expect(response.rateLimit?.remaining).toBe(4999);
   });
 
+  it("can call an upstream official GitHub MCP server for recent commits", async () => {
+    const requests: Array<{ body: any; authorization: string | null; sessionId: string | null }> = [];
+    globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      requests.push({
+        body,
+        authorization: headers.get("authorization"),
+        sessionId: headers.get("mcp-session-id")
+      });
+
+      if (body.method === "initialize") {
+        return jsonResponse(
+          {
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: { name: "github-mcp-server", version: "test" }
+            }
+          },
+          { "mcp-session-id": "session_123" }
+        );
+      }
+
+      if (body.method === "notifications/initialized") {
+        return new Response("", { status: 202 });
+      }
+
+      return jsonResponse({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: {
+          structuredContent: {
+            commits: [
+              {
+                sha: "abcdef1234567890",
+                html_url: "https://github.com/example/cortex-ai/commit/abcdef1234567890",
+                commit: {
+                  message: "Implement Phase 16 guardrails\n\nDetails",
+                  author: {
+                    name: "Ada Lovelace",
+                    date: "2026-07-09T12:00:00.000Z"
+                  }
+                },
+                author: {
+                  login: "ada"
+                }
+              }
+            ]
+          }
+        }
+      });
+    }) as typeof fetch;
+
+    const service = new GitHubRecentCommitsService({
+      mode: "real",
+      mcpProvider: "official",
+      mcpEndpoint: "https://github-mcp.test/mcp/",
+      apiBaseUrl: "https://api.github.test",
+      apiVersion: "2022-11-28",
+      userAgent: "cortex-test",
+      commitLimit: 5
+    });
+
+    const response = await service.getRecentCommits(
+      {
+        repoOwner: "example",
+        repoName: "cortex-ai",
+        branch: "main",
+        runId: "run_official_mcp_test"
+      },
+      { accessToken: "github_user_token", credentialCacheKey: "conn_123" }
+    );
+
+    expect(requests).toHaveLength(3);
+    expect(requests[0].authorization).toBe("Bearer github_user_token");
+    expect(requests[2].sessionId).toBe("session_123");
+    expect(requests[2].body).toMatchObject({
+      method: "tools/call",
+      params: {
+        name: "list_commits",
+        arguments: {
+          owner: "example",
+          repo: "cortex-ai",
+          sha: "main",
+          perPage: 5
+        }
+      }
+    });
+    expect(response.source).toBe("github");
+    expect(response.commits[0]).toMatchObject({
+      message: "Implement Phase 16 guardrails",
+      authorLogin: "ada"
+    });
+  });
+
   it("paginates repository listing up to the configured limit", async () => {
     const requests: string[] = [];
     globalThis.fetch = vi.fn(async (url: string | URL | Request) => {

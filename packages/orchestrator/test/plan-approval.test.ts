@@ -38,7 +38,29 @@ function buildRun(planReviewStatus: "generated" | "approved"): SagaRunRecord {
       }
     },
     status: "READY",
-    plan: null,
+    plan: {
+      version: "1.0",
+      summary: "Read connected GitHub context.",
+      steps: [
+        {
+          id: "fetch_github_context",
+          platform: "github",
+          action: "get_recent_commits",
+          dependsOn: [],
+          input: {
+            repoOwner: "example",
+            repoName: "cortex-ai",
+            branch: "main"
+          },
+          retryPolicy: {
+            maxAttempts: 3,
+            backoff: "exponential",
+            baseDelayMs: 30000
+          },
+          idempotencyKey: "run:run_plan_gate_test:step:fetch_github_context:action:get_recent_commits"
+        }
+      ]
+    },
     lastError: null,
     steps: [],
     createdAt: "2026-07-07T00:00:00.000Z",

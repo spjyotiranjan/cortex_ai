@@ -24,6 +24,11 @@ describe("plan subset execution", () => {
         platform: "github",
         action: "get_recent_commits",
         status: "COMPLETED",
+        input: {
+          repoOwner: "example",
+          repoName: "cortex-ai",
+          branch: "main"
+        },
         output: githubOutput()
       }),
       buildStep({
@@ -32,6 +37,11 @@ describe("plan subset execution", () => {
         action: "generate_milestone_summary",
         status: "COMPLETED",
         dependsOn: ["fetch_github_context"],
+        input: {
+          sourceStepId: "fetch_github_context",
+          projectName: "CORTEX AI",
+          milestone: "Planner subset execution"
+        },
         output: summaryOutput()
       }),
       buildStep({
@@ -152,7 +162,19 @@ function buildRun(steps: SagaStepRecord[], status: SagaRunStatus = "RUNNING"): S
     command: "Log my GitHub progress in Google Sheets.",
     context: {},
     status,
-    plan: null,
+    plan: {
+      version: "1.0",
+      summary: "Log GitHub progress in Google Sheets.",
+      steps: steps.map((step) => ({
+        id: step.id,
+        platform: step.platform,
+        action: step.action,
+        dependsOn: step.dependsOn,
+        input: step.input,
+        retryPolicy: step.retryPolicy,
+        idempotencyKey: step.idempotencyKey
+      }))
+    },
     lastError: null,
     steps,
     createdAt: "2026-07-07T00:00:00.000Z",

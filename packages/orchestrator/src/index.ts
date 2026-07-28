@@ -11,6 +11,7 @@ export * from "./knowledge-repository";
 export * from "./linkedin-oauth-client";
 export * from "./mcp-workflow-executor";
 export * from "./mock-mcp-workflow-executor";
+export * from "./plan-preflight";
 export * from "./resource-context";
 export * from "./saga-repository";
 export * from "./saga-state";

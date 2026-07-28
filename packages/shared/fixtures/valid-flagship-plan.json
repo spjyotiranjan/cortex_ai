@@ -27,6 +27,9 @@
         "fetch_github_context"
       ],
       "input": {
+        "sourceStepId": "fetch_github_context",
+        "projectName": "CORTEX AI",
+        "milestone": "Core authentication module complete",
         "tone": "professional"
       },
       "retryPolicy": {
@@ -44,7 +47,9 @@
         "generate_summary"
       ],
       "input": {
-        "mode": "draft"
+        "sourceStepId": "generate_summary",
+        "visibility": "PUBLIC",
+        "approved": false
       },
       "retryPolicy": {
         "maxAttempts": 5,
@@ -61,8 +66,11 @@
         "generate_summary"
       ],
       "input": {
+        "sourceStepId": "generate_summary",
         "spreadsheetId": "sheet_demo",
-        "workflowId": "run_123"
+        "workflowId": "run_123",
+        "projectName": "CORTEX AI",
+        "milestone": "Core authentication module complete"
       },
       "retryPolicy": {
         "maxAttempts": 5,
